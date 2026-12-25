@@ -1,5 +1,6 @@
 .KEY nothing
 ; Puts the Amiga folder of phobos's media share on the Workbench, for reading and writing.
+; Uses what is saved on the Pico (http://10.77.0.1 in the web browser), or asks for a name and password.
 ; Without the word write at the end of the Drive line it is for reading only.
 FailAt 21
 Assign AmiTCP: ""
@@ -7,6 +8,6 @@ If NOT EXISTS T:online
   Execute "AmiTCP:Go online"
 EndIf
 If EXISTS T:online
-  AmiTCP:bin/Drive 192.168.50.2/media/Amiga Phobos write
+  AmiTCP:bin/Drive saved or 192.168.50.2/media/Amiga Phobos write
 EndIf
 Ask "Press Return."

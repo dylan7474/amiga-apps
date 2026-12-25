@@ -5,4 +5,7 @@ FailAt 21
 If EXISTS "Work:DJ Apps/Internet/Go online"
   CD "Work:DJ Apps/Internet"
   Execute "Go online"
+  If EXISTS T:online
+    AmiTCP:bin/Drive saved
+  EndIf
 EndIf

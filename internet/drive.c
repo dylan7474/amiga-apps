@@ -1,5 +1,7 @@
 /* Drive: puts a Windows (Samba) share on the Workbench.
    Drive SHARE [VOLUME] [WRITE]      for example  Drive 192.168.50.2/media Phobos
+   Drive SAVED                       the one saved on the Pico's settings page, http://10.77.0.1
+   Drive SAVED OR SHARE [VOLUME] [WRITE]      that one, or asks if nothing is saved
    Asks for the name and password. The password is not shown, and only its hash goes to
    smb2-handler, through a file in RAM: that is deleted as soon as the drive is there. */
 #include <exec/types.h>
@@ -7,6 +9,11 @@
 #include <dos/dosextens.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+typedef ULONG Tag;
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <proto/bsdsocket.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +21,8 @@
 #define LIST "RAM:drive.mountlist"
 
 LONG SetMode(BPTR, LONG);
+LONG SystemTagList(const char *, const ULONG *);
+struct Library *SocketBase;
 
 /* MD4 (RFC 1320) of one short message: Windows wants it of the password in 16 bit letters */
 static ULONG rol(ULONG x, int n) { return x << n | x >> (32 - n); }
@@ -59,15 +68,69 @@ static void ask(const char *q, char *a, int size, int hide)
     if (hide) { SetMode(in, 0); printf("\n"); fflush(stdout); }
 }
 
+/* What was saved on the Pico: five lines (share, volume, user, hash, write or read). 1 if there is something */
+static int saved(char *b, int size, char **line)
+{
+    static const char ask[] = "GET /drive HTTP/1.0\r\nX-Drive: 1\r\n\r\n";
+    static const UBYTE pico[4] = { 10, 77, 0, 1 };
+    struct sockaddr_in a;
+    int s, n = 0, k, i;
+    char *p;
+    if (!(SocketBase = OpenLibrary("bsdsocket.library", 0))) return 0;
+    memset(&a, 0, sizeof(a)); a.sin_len = sizeof(a); a.sin_family = AF_INET; a.sin_port = 80;
+    memcpy(&a.sin_addr, pico, 4);
+    if ((s = socket(AF_INET, SOCK_STREAM, 0)) >= 0) {
+        if (connect(s, (struct sockaddr *)&a, sizeof(a)) == 0 && send(s, (void *)ask, sizeof(ask) - 1, 0) > 0)
+            while (n < size - 1 && (k = recv(s, b + n, size - 1 - n, 0)) > 0) n += k;
+        CloseSocket(s);
+    }
+    CloseLibrary(SocketBase);
+    b[n] = 0;
+    if (strncmp(b + 8, " 200", 4) || !(p = strstr(b, "\r\n\r\n"))) return 0;
+    p += 4;
+    for (i = 0; i < 5; i++) {
+        line[i] = p;
+        if (!(p = strchr(p, '\n'))) return 0;
+        *p++ = 0;
+    }
+    return strlen(line[3]) == 32;
+}
+
+/* The first look at the drive makes the connection */
+static BPTR look(void)
+{
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR w = me->pr_WindowPtr;
+    BPTR lock;
+    me->pr_WindowPtr = (APTR)-1;                        /* no "No disk present" question: we say it ourselves */
+    lock = Lock("SMB0:", ACCESS_READ);
+    me->pr_WindowPtr = w;
+    return lock;
+}
+
 int main(int argc, char **argv)
 {
-    const char *vol = argc > 2 ? argv[2] : "Phobos";
-    int write = argc > 3, i, n;
+    static char answer[1200];
+    char *line[5];
+    int have = 0;
+    const char *vol, *share;
+    int write, i, n;
     char user[64], pass[100], cmd[120], hex[33];
     UBYTE wide[200], hash[16];
     BPTR f, lock;
-    if (argc < 2) { printf("Drive server/share [volume] [write]\n"); return 5; }
+    if (argc < 2) { printf("Drive server/share [volume] [write]   or   Drive saved\n"); return 5; }
+    if ((lock = look())) { UnLock(lock); printf("A network drive is on the Workbench already.\n"); return 0; }
+    if (!stricmp(argv[1], "saved")) {
+        have = saved(answer, sizeof(answer), line);
+        if (!have && argc < 4) return 0;                /* at the start of the Amiga: nothing saved, nothing to say */
+        argv += 2; argc -= 2;
+    }
+    if (have) { share = line[0]; vol = line[1]; write = !strcmp(line[4], "write"); }
+    else { share = argv[1]; vol = argc > 2 ? argv[2] : "Phobos"; write = argc > 3; }
     sprintf(cmd, "%s:", vol);
+    if (have) {
+        strncpy(user, line[2], sizeof(user) - 1); user[sizeof(user) - 1] = 0; strcpy(hex, line[3]);
+    } else {
     ask("Name on the server: ", user, sizeof(user), 0);
     if (!user[0] || strpbrk(user, "\" *")) { printf("No name, or one with a space, * or \" in it.\n"); return 10; }
     ask("Password (not shown): ", pass, sizeof(pass), 1);
@@ -76,25 +139,23 @@ int main(int argc, char **argv)
     md4(wide, n * 2, hash);
     memset(pass, 0, sizeof(pass)); memset(wide, 0, sizeof(wide));
     for (i = 0; i < 16; i++) sprintf(hex + i * 2, "%02X", hash[i]);
+    }
+    memset(answer + (have ? line[3] - answer : 0), 0, have ? 32 : 0);
 
     if (!(f = Open(LIST, MODE_NEWFILE))) { printf("Cannot write to RAM:\n"); return 20; }
     FPrintf(f, "SMB0:\nHandler = AmiTCP:l/smb2-handler\nStackSize = 65536\nPriority = 5\nGlobVec = -1\n");
     FPrintf(f, "Startup = \"smb://%s USER=%s PASSWORD=ntlm:%s VOLUME=%s NOPASSWORDREQ%s\"\n#\n",
-            (LONG)argv[1], (LONG)user, (LONG)hex, (LONG)vol, (LONG)(write ? "" : " READONLY"));
+            (LONG)share, (LONG)user, (LONG)hex, (LONG)vol, (LONG)(write ? "" : " READONLY"));
     Close(f);
-    printf("Connecting to %s...\n", argv[1]); fflush(stdout);
+    printf("Connecting to %s...\n", share); fflush(stdout);
     i = SystemTagList("C:Mount SMB0: FROM " LIST, NULL);
-    {
-        struct Process *me = (struct Process *)FindTask(NULL);
-        APTR w = me->pr_WindowPtr;
-        me->pr_WindowPtr = (APTR)-1;                    /* no "No disk present" question: we say it ourselves */
-        lock = i == 0 ? Lock("SMB0:", ACCESS_READ) : 0; /* the first look at it makes the connection */
-        me->pr_WindowPtr = w;
-    }
+    lock = i == 0 ? look() : 0;
+    memset(hex, 0, sizeof(hex));
     DeleteFile(LIST);
     if (!lock) {
         SystemTagList("C:Assign >NIL: SMB0: DISMOUNT", NULL);      /* so it can be tried again */
-        printf("That did not work. Check the name and password, and try again.\n");
+        printf(have ? "The saved drive did not work. Change it at http://10.77.0.1 in the web browser.\n"
+                    : "That did not work. Check the name and password, and try again.\n");
         return 20;
     }
     UnLock(lock);

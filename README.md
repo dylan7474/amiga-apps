@@ -67,6 +67,8 @@ settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
   and password, and only a hash goes to the handler, in a RAM file that is deleted. Read only unless `write` is added.
   The `Phobos drive` icon does this for one folder of one share, with writing on.
 
+- **Drive** `saved` uses the drive saved on the Pico's settings page (`http://10.77.0.1`), and `Phobos drive` does this first. With
+  **Start every time** on, a saved drive appears by itself at each start.
 - **NetTime** `[server]`: sets the clock by SNTP, in UK time with summer time. `Go online` runs it.
 - The icon **Start every time** puts `Internet` into SYS:WBStartup, or takes it out again: going online at every start.
 
