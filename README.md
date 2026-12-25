@@ -8,7 +8,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
 | [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
-| [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, a Go online icon, and small Fetch and Telnet programs |
+| [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
@@ -56,8 +56,8 @@ program, one `Name|host:port` on each line, up to 20.
 
 `tools/to-stick.sh internet` makes the drawer `Internet` and puts it in DJ Apps. It holds AmiTCP 3.0b2 (GNU licence, fetched
 from Aminet, not kept here) set up for SLIP on serial.device at 115200, for the Pico W in
-[zorrozero](https://github.com/dylan7474/zorrozero). Nothing outside the drawer changes: `Go online` only makes assigns and
-settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
+[zorrozero](https://github.com/dylan7474/zorrozero). `Go online` only makes assigns and settings in memory. Nothing outside
+the drawer changes, except that the icon `Start every time` adds or removes `Internet` in SYS:WBStartup. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
 
 - **Fetch** `http://address/file [name]`: downloads to a file. No https.
 - **Telnet** `host [port]`: Ctrl-] hangs up. AmiTCP's own telnet hangs when the other end closes.
