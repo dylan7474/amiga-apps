@@ -57,11 +57,13 @@ static enum { TERMINAL, ASK_PING, ASK_CALL } mode;
 static char typed[80], heard[80];
 static int ntyped, nheard;
 static BOOL inCall, testing, counting;
-static LONG letters;
-static int speedNo;
-static const LONG speeds[] = { 960, 1920, 3840, 11520 };
-#define SPEEDS 4
-static LONG best;
+static int testNo;
+static const struct { WORD cps, size; } tests[] = { {960, 16}, {960, 1}, {960, 64}, {3840, 16}, {11520, 64} };
+#define TESTS 5
+#define SHOWN 10
+static LONG got, missing, lastGroup, best, gaps[SHOWN];     /* what the running test has found */
+static int ngaps, ngroup, lineErrors, lastError;
+static UBYTE group[4];
 
 static struct NewWindow nw = {
     0, 12, 640, 188, -1, -1,
@@ -101,14 +103,15 @@ static void toModem(const char *s, LONG n)
 }
 static void command(const char *s) { toModem(s, strlen(s)); }
 
-static void commandNumber(const char *s, LONG n)
+static void sayTo(LONG n)                       /* a number to the modem */
 {
     char t[12];
     int i = 11;
     t[i] = 0;
     do { t[--i] = '0' + n % 10; n /= 10; } while (n);
-    command(s); command(t + i); command("\r");
+    command(t + i);
 }
+static void commandNumber(const char *s, LONG n) { command(s); sayTo(n); command("\r"); }
 
 static void hangUp(void)                        /* needs a second of silence each side */
 {
@@ -124,24 +127,51 @@ static void call(const char *where)
     command("ATDT\""); command(where); command("\"\r");
 }
 
-/* ---- line test: the modem sends 8192 letters, we count what arrives ---- */
+/* ---- line test: the modem sends numbered groups Aaaa, Aaab, Aaac... so we can see what is missing ---- */
 static void nextTest(void)
 {
-    letters = 0; counting = FALSE;
-    commandNumber("AT+TEST=", speeds[speedNo]);
+    got = missing = 0; lastGroup = -2; ngaps = ngroup = lineErrors = lastError = 0;
+    counting = FALSE;
+    command("AT+TEST="); sayTo(tests[testNo].cps); command(","); sayTo(tests[testNo].size); command("\r");
+}
+
+/* The gap in front of a group is where it should be, less what has arrived. Two groups
+   in a row must agree, because the ends of a gap can look like a group by accident. */
+static void letter(UBYTE c)
+{
+    LONG g, lost;
+    got++;
+    if (c >= 'A' && c <= 'Z') ngroup = 0;
+    else if (!ngroup) return;                   /* the rest of a broken group */
+    group[ngroup++] = c;
+    if (ngroup < 4) return;
+    ngroup = 0;
+    g = ((group[1] - 'a') * 26 + group[2] - 'a') * 26 + group[3] - 'a';
+    lost = g * 4 + 4 - got;
+    if (g == lastGroup + 1 && lost > missing) {
+        if (ngaps < SHOWN) gaps[ngaps] = lost - missing;
+        ngaps++;
+        missing = lost;
+    }
+    lastGroup = g;
 }
 
 static void testDone(void)
 {
-    say("\r\n"); sayNumber(speeds[speedNo] * 10); say(" baud: ");
-    if (letters == 8192) { say("nothing lost\r\n"); best = speeds[speedNo]; }
-    else { sayNumber(8192 - letters); say(" of 8192 characters LOST\r\n"); }
-    if (letters == 8192 && ++speedNo < SPEEDS) { nextTest(); return; }
+    int i;
+    missing = 8192 - got;
+    sayNumber(tests[testNo].cps * 10L); say(" baud, packets of "); sayNumber(tests[testNo].size); say(": ");
+    if (!missing) { say("nothing lost\r\n"); if (tests[testNo].cps > best) best = tests[testNo].cps; }
+    else {
+        sayNumber(missing); say(" lost in "); sayNumber(ngaps); say(" gaps:");
+        for (i = 0; i < ngaps && i < SHOWN; i++) { say(" "); sayNumber(gaps[i]); }
+        say("\r\n");
+    }
+    if (lineErrors) { say("   The Amiga reported "); sayNumber(lineErrors); say(" errors, the last was "); sayNumber(lastError); say("\r\n"); }
+    if (++testNo < TESTS) { nextTest(); return; }
     testing = FALSE;
-    if (best) {
-        say("Using "); sayNumber(best * 10); say(" baud from now on.\r\n");
-        commandNumber("AT+SPEED=", best);
-    } else say("Even the slowest speed lost some.\r\n");
+    if (best) { commandNumber("AT+SPEED=", best); }
+    say("Test finished.\r\n");
 }
 
 /* Follows the modem's answers: are we in a call, and how is the test going? */
@@ -150,7 +180,7 @@ static void listen(const UBYTE *s, LONG n)
     while (n--) {
         UBYTE c = *s++;
         if (testing && c == '<') { counting = TRUE; continue; }
-        if (counting && c >= 'A' && c <= 'Z') letters++;
+        if (counting && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) letter(c);
         if (counting && c == '>') counting = FALSE;
         if (c != '\r' && c != '\n') { if (nheard < (int)sizeof(heard) - 1) heard[nheard++] = c; continue; }
         heard[nheard] = 0; nheard = 0;
@@ -230,6 +260,7 @@ static void fromModem(void)
     WaitIO((struct IORequest *)serRead);
     serBusy = FALSE;
     if (serRead->IOSer.io_Error == 0) buf[n++] = serByte;
+    else { lineErrors++; lastError = serRead->IOSer.io_Error; }
     serWrite->IOSer.io_Command = SDCMD_QUERY;
     DoIO((struct IORequest *)serWrite);
     more = serWrite->IOSer.io_Actual;
@@ -240,6 +271,7 @@ static void fromModem(void)
         serWrite->IOSer.io_Length = more;
         DoIO((struct IORequest *)serWrite);
         n += serWrite->IOSer.io_Actual;
+        if (serWrite->IOSer.io_Error) { lineErrors++; lastError = serWrite->IOSer.io_Error; }
     }
     if (n && !testing) showRemote(buf, n);      /* the test only shows its results */
     askSerial();
@@ -322,8 +354,8 @@ static BOOL menuPick(UWORD code)
         case M_HANGUP:   hangUp(); break;
         case M_TEST:
             if (inCall) hangUp();
-            say("\r\nTesting. This takes about 20 seconds.\r\n");
-            testing = TRUE; speedNo = 0; best = 0;
+            say("\r\nTesting. This takes about 40 seconds.\r\n");
+            testing = TRUE; testNo = 0; best = 0;
             nextTest();
             break;
         case M_CLEAR:    say("\014"); break;
