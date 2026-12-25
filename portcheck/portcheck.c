@@ -3,6 +3,7 @@
    It changes nothing unless you say yes at the end, and then only until the Amiga is switched off. The report is also saved as PortCheck.txt beside it. */
 #include <exec/types.h>
 #include <exec/libraries.h>
+#include <exec/memory.h>
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -118,6 +119,40 @@ static BOOL ask(const char *title, const char *cmd)
 }
 #define Q(s) s " 2>&1 | head -12 | cut -c1-74 | sed 's/^/  /'; echo '#END'; sleep 3"
 
+static void sayNumber(ULONG n)
+{
+    char t[12];
+    int i = 11;
+    t[i] = 0;
+    do { t[--i] = '0' + n % 10; n /= 10; } while (n);
+    say(t + i);
+}
+
+/* gethostbyname in bsdsocket.library is at -210, name in A0 */
+static ULONG lookup(struct Library *base, const char *name)
+{
+    register ULONG d0 __asm("d0");
+    register const char *a0 __asm("a0") = name;
+    register struct Library *a6 __asm("a6") = base;
+    __asm volatile ("jsr a6@(-210:W)" : "=r"(d0), "+r"(a0) : "r"(a6) : "d1", "a1", "cc", "memory");
+    return d0;
+}
+
+/* These two show whether the settings file on the stick is used at all. */
+static void results(void)
+{
+    struct Library *net;
+    ULONG kb = AvailMem(MEMF_FAST | MEMF_TOTAL) >> 10;
+    say("A. Extra memory: "); sayNumber(kb); say(kb > 3000 ? " KB. The settings file WORKS\n" : " KB. The settings file is IGNORED\n");
+    net = OpenLibrary((STRPTR)"bsdsocket.library", 0);
+    say("B. Networking: "); say(net ? "YES\n" : "no\n");
+    if (net) {
+        say("C. Internet (can take a minute): ");
+        say(lookup(net, "example.com") ? "YES\n" : "no\n");
+        CloseLibrary(net);
+    }
+}
+
 int main(int argc, char **argv)
 {
     static char change[128];
@@ -125,6 +160,7 @@ int main(int argc, char **argv)
     win = Open("CON:0/12/640/240/PortCheck", MODE_NEWFILE);
     if (!win) return 20;
     file = Open("PROGDIR:PortCheck.txt", MODE_NEWFILE);
+    results();
     if (!findEmulator()) {
         say("The emulator's call was not found, so nothing more can be checked.\n");
         goto end;
