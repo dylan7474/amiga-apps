@@ -138,12 +138,12 @@ static ULONG lookup(struct Library *base, const char *name)
     return d0;
 }
 
-/* These two show whether the settings file on the stick is used at all. */
+/* Networking comes from the emulator (bsdsocket_emu). Internet also needs the machine itself to be online. */
 static void results(void)
 {
     struct Library *net;
     ULONG kb = AvailMem(MEMF_FAST | MEMF_TOTAL) >> 10;
-    say("A. Extra memory: "); sayNumber(kb); say(kb > 3000 ? " KB. The settings file WORKS\n" : " KB. The settings file is IGNORED\n");
+    say("A. Extra memory: "); sayNumber(kb); say(" KB\n");
     net = OpenLibrary((STRPTR)"bsdsocket.library", 0);
     say("B. Networking: "); say(net ? "YES\n" : "no\n");
     if (net) {
