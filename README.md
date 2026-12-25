@@ -14,6 +14,14 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
 
+**To start:** set up the compiler (see [Building](#building)), then run `make -C hello` and copy `hello` and its icon `hello.info` to the Amiga.
+For the internet, browser and Claude programs you also need a Raspberry Pi Pico W with the program from
+[zorrozero](https://github.com/dylan7474/zorrozero).
+
+**Change these to your own:** "phobos" is our home server, at `192.168.50.2`, with the login name `djones`. Both are in
+`internet/Phobos login` and `claude/Claude`, and the address and share are in `internet/Phobos drive`. "DJ Apps" is our drawer on the
+Work disk: it is in the same scripts, in `internet/startup`, and in `DRAWER` for `tools/to-stick.sh`.
+
 ![Galaxian](docs/galaxian.png)
 
 ![TestDrive](docs/testdrive.png)
@@ -132,3 +140,7 @@ installed in `$AMIGA_DEV/venv`.
 - Read the joystick straight from the chips (`JOY1DAT` and CIA-A). It works with any stick.
 - THEA1200 keeps its Workbench on the stick, in `thea1200_system.vhd` and `thea1200_work.vhd`.
   Always work from a fresh copy: people change things on the machine too.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The programs that the `make-drawer.sh` scripts fetch from Aminet have their own licences.
