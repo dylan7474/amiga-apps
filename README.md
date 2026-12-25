@@ -64,7 +64,7 @@ settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
   changes that one number. Tested as far as the password prompt of a real OpenSSH server.
 - **Drive** `server/share [Name] [write]`: a Windows (Samba) share on the Workbench, with smb2-handler. It asks for the name
   and password, and only a hash goes to the handler, in a RAM file that is deleted. Read only unless `write` is added.
-  The `Phobos drive` icon does this for one share.
+  The `Phobos drive` icon does this for one folder of one share, with writing on.
 
 Drive, measured with Samba 4.25: reading 10 KB a second, writing about 2 KB a second (AmiTCP sends 512-byte pieces, cause not
 found). Files were identical both ways.
