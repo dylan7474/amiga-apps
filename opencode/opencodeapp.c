@@ -609,7 +609,7 @@ static void key(struct IntuiMessage *m)
 static const struct { const char *label, *font; UBYTE size; } sizes[] = {
     { "Tiny", "topaz.font", 8 }, { "Small", "courier.font", 11 }, { "Medium", "courier.font", 13 },
     { "Large", "courier.font", 15 }, { "Very large", "courier.font", 18 }, { "Huge", "courier.font", 24 } };
-enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_SIZE };
+enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_SIZE };
 static struct NewMenu nm[] = {
     { NM_TITLE, "opencode", 0, 0, 0, 0 },
     { NM_ITEM, "New chat", "N", 0, 0, (APTR)M_NEW },
@@ -619,6 +619,9 @@ static struct NewMenu nm[] = {
     { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
     { NM_ITEM, "About...", 0, 0, 0, (APTR)M_ABOUT },
     { NM_ITEM, "Quit", "Q", 0, 0, (APTR)M_QUIT },
+    { NM_TITLE, "Change", 0, 0, 0, 0 },
+    { NM_ITEM, "Undo", "Z", 0, 0, (APTR)M_UNDO },
+    { NM_ITEM, "Redo", "Y", 0, 0, (APTR)M_REDO },
     { NM_TITLE, "Project", 0, 0, 0, 0 },
     { NM_ITEM, "Run a program...", "R", 0, 0, (APTR)M_RUN },
     { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
@@ -655,6 +658,12 @@ static void about(void)
     EasyRequestArgs(win, &e, NULL, NULL);
 }
 
+static void slash(const char *t)                 /* a command from the menu; what is being typed stays */
+{
+    if (s < 0 || busy) { strcpy(status, busy ? "The model is still working. Esc stops it." : "Not connected"); dBar = TRUE; return; }
+    closelist(); sendline('M', t, strlen(t)); busy = TRUE; follow = TRUE; dText = TRUE;
+}
+
 static void leave(void)
 {
     if (!running) { quit = TRUE; return; }
@@ -671,6 +680,8 @@ static void domenu(UWORD code)
         case M_MODEL: wantlist('m'); break;
         case M_PROJ: wantlist('p'); break;
         case M_RUN: wantlist('r'); break;
+        case M_UNDO: slash("/undo"); break;
+        case M_REDO: slash("/redo"); break;
         case M_NEWPROJ: closelist(); setin("/new "); break;
         case M_STOP: stopit(); break;
         case M_ABOUT: about(); break;

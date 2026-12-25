@@ -17,10 +17,11 @@ the Amiga goes away. One line each way, Latin-1, first character = what it is.
                   r<text> a line the command printed   q<number> it ended with this return code
 The command `amiga` (same file, other name) lets opencode run something on the Amiga, after a Yes there.
 """
-import base64, json, os, re, shutil, signal, socket, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 HOME = os.path.expanduser('~'); PORT = int(os.environ.get('OPENCODE_LINK_PORT', 7476)); API = os.environ.get('OPENCODE_LINK_API', 'http://127.0.0.1:4096')
 TOP = os.environ.get('OPENCODE_LINK_TOP', '/projects'); AMIGA_TOP = os.environ.get('OPENCODE_LINK_AMIGA', 'Phobos:Projects')
-STATE = HOME + '/.local/state/opencode-link.json'; SOCK = os.environ.get('OPENCODE_LINK_SOCK', HOME + '/.local/state/amiga.sock')
+KEEP = os.environ.get('OPENCODE_LINK_KEEP', HOME + '/.local/state/opencode-link-keep')
+STATE = os.environ.get('OPENCODE_LINK_STATE', HOME + '/.local/state/opencode-link.json'); SOCK = os.environ.get('OPENCODE_LINK_SOCK', HOME + '/.local/state/amiga.sock')
 FREE = 'openrouter/nvidia/nemotron-3.5-super-vl:free'
 MAP = {ord(a): b for a, b in {
     '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...', '\u2022': '*',
@@ -153,6 +154,51 @@ def programs(top):                          # Amiga programs start with 000003F3
             except OSError: pass
     return [p for _, p in sorted(out, reverse=True)[:60]]
 
+class Keep:
+    """Copies of the files before and after each message, for folders that are not in git (opencode's own undo works only there)."""
+    def __init__(self, sid, top): self.d = KEEP + '/' + re.sub(r'\W', '', sid); self.top = top
+    def snap(self):
+        out = {}; os.makedirs(self.d, exist_ok=True)
+        for p, ds, fs in os.walk(self.top):
+            ds[:] = [x for x in ds if x != '.git' and not os.path.islink(p + '/' + x)]
+            for f in fs:
+                q = p + '/' + f
+                try:
+                    st = os.lstat(q)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > 4000000: continue
+                    b = open(q, 'rb').read()
+                except OSError: continue
+                h = hashlib.sha1(b).hexdigest(); out[os.path.relpath(q, self.top)] = [h, st.st_mtime_ns, st.st_mode & 0o777]
+                if not os.path.exists(self.d + '/' + h):
+                    with open(self.d + '/' + h + '.new', 'wb') as w: w.write(b)
+                    os.replace(self.d + '/' + h + '.new', self.d + '/' + h)
+        return out
+    def turns(self):
+        try: return json.load(open(self.d + '/turns.json'))
+        except (OSError, ValueError): return {}
+    def put(self, t):
+        os.makedirs(self.d, exist_ok=True)
+        with open(self.d + '/turns.new', 'w') as f: json.dump(t, f)
+        os.replace(self.d + '/turns.new', self.d + '/turns.json')
+    def begin(self, mid, before): t = self.turns(); [x.setdefault('after', before) for x in t.values()]; t[mid] = {'before': before}; self.put(t)
+    def end(self):
+        t = self.turns()
+        if t and any('after' not in x for x in t.values()): now = self.snap(); [x.setdefault('after', now) for x in t.values()]; self.put(t)
+    def go(self, mid, to):                  # to = 'before' or 'after'; only what that message changed is touched
+        self.end(); x = self.turns().get(mid)
+        if not x: return None
+        a, b = x['before'], x['after']; want = x[to]; moved = sorted(f for f in set(a) | set(b) if (a.get(f) or [0])[0] != (b.get(f) or [0])[0])
+        for f in moved:
+            p = os.path.join(self.top, f)
+            if f in want:
+                h, m, mode = want[f]; os.makedirs(os.path.dirname(p), exist_ok=True); shutil.copyfile(self.d + '/' + h, p + '.undo'); os.chmod(p + '.undo', mode); os.utime(p + '.undo', ns=(m, m)); os.replace(p + '.undo', p)
+            elif os.path.exists(p):
+                os.remove(p); d = os.path.dirname(p)
+                while d.startswith(self.top + '/') and not os.listdir(d): os.rmdir(d); d = os.path.dirname(d)
+        return moved
+
+def in_git(d): return subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'], capture_output=True).returncode == 0
+
 class Link:
     def __init__(self, sock):
         self.s, self.cols, self.lock, self.asks, self.busy, self.sid = sock, 80, threading.RLock(), [], False, None
@@ -238,10 +284,14 @@ class Link:
         elif t == 'form.created':           # a question with choices: this window cannot show it
             try: api('DELETE', '/api/session/%s/form/%s' % (self.sid, d.get('id') or d.get('formID')))
             except Trouble: pass
+    def keep(self): return None if not self.sid or in_git(self.dir) else Keep(self.sid, self.dir)
     def finish(self):
         self.md.end(); self.tools = {}; self.note = ''; self.spoke = False
         for a in [a for a in self.asks if a['kind'] == 'perm']: self.unask(a['id'])
-        self.bar(); self.save(); icons(); self.ready()
+        self.bar(); self.save(); icons()
+        try: k = self.keep(); k and k.end()
+        except OSError as e: self.error('No copy kept for /undo: %s' % e)
+        self.ready()
     # ---- questions
     def ask(self, a):
         if any(x['id'] == a['id'] for x in self.asks): return
@@ -338,11 +388,13 @@ class Link:
     def new(self):
         self.sid = None; self.cost = 0; self.title = ''; self.report = ''; self.allow_runs = False; self.md = Markdown(self.send, lambda: self.cols)
         self.send('B'); self.send('TNew chat'); self.send('Lhopencode'); self.info('Project: ' + plain(short(self.dir)), 'Type below and press Return. /help shows the commands.'); self.bar(); self.save(); self.ready()
-    def show(self, sid):
+    def show(self, sid, last=True):         # last=False: more follows, so not ready yet
         self.send('SReading the chat...'); x = api('GET', '/api/session/' + quoted(sid))['data']; ms = api('GET', '/api/session/%s/message?limit=60&order=desc' % quoted(sid)).get('data', [])
         with self.lock:
             self.send('B'); self.sid = sid; self.allow_runs = False; self.report = ''; self.cost = x.get('cost') or 0; self.title = x.get('title') or 'Chat'; self.send('T' + plain(self.title)[:60])
             d = x.get('location', {}).get('directory'); self.dir = d if d and os.path.isdir(d) else TOP
+            cut = (x.get('revert') or {}).get('messageID')              # what was undone is not shown
+            if cut: ms = [y for y in ms if y['id'] < cut]
             m = x.get('model')
             for y in ms:
                 if not m and y.get('model'): m = y['model']
@@ -358,7 +410,56 @@ class Link:
             if sid in (api('GET', '/api/session/active').get('data') or {}):
                 self.busy = True; self.send('SStill working...')
                 for q in api('GET', '/api/session/%s/permission' % quoted(sid)).get('data') or []: self.ask({'kind': 'perm', 'id': q['id'], 'what': q.get('resources') or [], 'action': q.get('action', '?')})
-            else: self.ready()
+            elif last: self.ready()
+    # ---- undo: opencode puts the files back, and the program is built again to match
+    def asked(self):                        # the user's messages, oldest first
+        out, cur = [], None
+        while True:
+            a = api('GET', '/api/session/%s/message?limit=100%s' % (self.sid, '&type=user&cursor=' + quoted(cur) if cur else '&type=user&order=desc')); out += a.get('data', []); cur = (a.get('cursor') or {}).get('next')
+            if not cur or not a.get('data') or len(out) > 1000: break
+        return sorted((y for y in out if y.get('type') == 'user'), key=lambda y: y['id'])
+    def undo(self, back):
+        if not self.sid: self.error('Nothing to undo in this chat yet.' if back else 'Nothing to redo.'); return self.ready()
+        self.busy = True; self.send('SPutting the files back...' if back else 'SBringing the change back...')
+        k = self.keep(); old = api('GET', '/api/session/' + self.sid)['data'].get('revert') or {}; cut = old.get('messageID'); ms = self.asked()
+        files = {f['file']: f for f in old.get('files') or []}; text = ''
+        if back:
+            ms = [m for m in ms if not cut or m['id'] < cut]
+            if not ms: self.error('There is nothing further back to undo.'); return self.ready()
+            new = api('POST', '/api/session/%s/revert/stage' % self.sid, {'messageID': ms[-1]['id'], 'files': not k}, 90)['data']; mid, to = ms[-1]['id'], 'before'
+            text = ms[-1].get('text', '').split('\n(that is all it printed)\n', 1)[-1]
+        else:
+            if not cut: self.error('Nothing to redo.'); return self.ready()
+            mid, to = cut, 'after'; later = [m for m in ms if m['id'] > cut]; text = [m for m in ms if m['id'] == cut]; text = text[0].get('text', '') if text else ''
+            if later: new = api('POST', '/api/session/%s/revert/stage' % self.sid, {'messageID': later[0]['id'], 'files': not k}, 90)['data']
+            else: api('DELETE', '/api/session/%s/revert' % self.sid, timeout=90); new = {}
+        now = {f['file']: f for f in new.get('files') or []}
+        moved = sorted(f for f in set(files) | set(now) if files.get(f) != now.get(f))
+        if k: moved = k.go(mid, to)
+        self.show(self.sid, False); self.busy = True
+        self.send('Lh' + ('Undone: ' if back else 'Done again: ') + plain(text.split('\n')[0])[:200])
+        for f in (moved or [])[:12]: self.send('Lt' + plain(f))
+        if moved is None: self.error('The files stay as they are: no copy was kept for that message.')
+        elif not moved: self.send('LiNo files were changed by that.')
+        if not k: self.rebuild(moved)
+        if back: self.send('LiType what you want instead, or /redo to bring it back.')
+        self.send('Ln'); self.report = ''; self.ready()
+    def rebuild(self, files):
+        root = subprocess.run(['git', '-C', self.dir, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() or self.dir; dirs = []
+        for f in files:
+            for top in (root, self.dir, TOP):
+                p = os.path.realpath(os.path.join(top, f)); d = os.path.dirname(p)
+                if d.startswith(TOP + '/') and os.path.exists(d + '/Makefile'):
+                    if d not in dirs: dirs.append(d)
+                    break
+        for d in dirs[:4]:
+            self.send('SBuilding again...')
+            try: b = subprocess.run(['make', '-C', d, 'CC=m68k-amigaos-gcc'], capture_output=True, text=True, timeout=60, env=dict(os.environ, PATH='/mnt/media/amiga-dev/toolchain/bin:' + os.environ.get('PATH', '/usr/bin:/bin')))
+            except (OSError, subprocess.TimeoutExpired): self.error('Building %s took too long.' % short(d)); continue
+            if b.returncode == 0: self.send('Li' + plain(short(d)) + ' was built again to match.')
+            else:
+                self.error('%s does not build in this state:' % short(d))
+                for l in [x for x in (b.stdout + b.stderr).split('\n') if x.strip()][-6:]: self.send('Lc' + plain(l)[:300])
     def create(self, name):
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,24}', name): self.error('Use a short name of letters and numbers, like this:  /new stars'); return self.ready()
         d = TOP + '/' + name; pat = TOP + '/amiga-apps/hello/'
@@ -371,15 +472,19 @@ class Link:
     def message(self, t):
         w = t.strip().split(None, 1); a = w[1] if len(w) > 1 else ''
         if w[0] == '/help':
-            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
+            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/undo          take back your last message and what it changed', '/redo          bring that back', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
         if w[0] == '/new': return self.create(a) if a else (self.send('F/new '), self.ready())
+        if w[0] in ('/undo', '/redo'): return self.undo(w[0] == '/undo')
         if w[0] == '/run' and a: self.ready(); return self.mine(a, self.dir)
         if w[0] in ('/run', '/models', '/projects', '/chats', '/sessions', '/open'): self.list({'/run': 'r', '/models': 'm', '/projects': 'p'}.get(w[0], 'o')); return self.ready()
         self.busy = True; self.say(t); self.send('SWaiting for the model...'); self.note = ''
         if not self.sid:
             self.sid = api('POST', '/api/session', {'location': {'directory': self.dir}, 'model': self.ref()})['data']['id']; self.save()
         rep, self.report = self.report, ''
-        api('POST', '/api/session/%s/prompt' % self.sid, {'text': rep + t})
+        try: k = self.keep(); before = k.snap() if k else None
+        except OSError as e: k = None; self.error('No copy kept for /undo: %s' % e)
+        m = (api('POST', '/api/session/%s/prompt' % self.sid, {'text': rep + t}) or {}).get('data') or {}
+        if k and m.get('id'): k.begin(m['id'], before)
     # ---- from the Amiga
     def command(self, l):
         c, a = l[:1], l[1:]
@@ -459,6 +564,8 @@ def main():
     global cur
     signal.signal(signal.SIGHUP, lambda *a: sys.exit(0)); signal.signal(signal.SIGTERM, lambda *a: sys.exit(0)); os.umask(2)
     os.makedirs(os.path.dirname(STATE), exist_ok=True); pid = STATE[:-5] + '-%d.pid' % PORT
+    for d in os.scandir(KEEP) if os.path.isdir(KEEP) else ():      # copies for /undo in chats not used for two months
+        if d.is_dir() and time.time() - d.stat().st_mtime > 5e6: shutil.rmtree(d.path, ignore_errors=True)
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     for n in range(20):
         try: srv.bind(('127.0.0.1', PORT)); break
