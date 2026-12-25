@@ -12,3 +12,5 @@
 __pycache__/
 /dial/Dial
 /portcheck/PortCheck
+/internet/Fetch
+/internet/Telnet

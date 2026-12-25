@@ -34,11 +34,19 @@ unmount_stick
 B=$A/backups/$(date +%Y-%m-%d-%H%M%S); mkdir -p "$B"; cp "$T"/old/* "$B/"; echo "Backup: $B"
 cp "$T"/old/*.vhd "$T/new/"
 
-cp "$A"/workbench/C/{Copy,MakeDir,Protect,Wait} "$A/local/AmiQuit" "$T/boot/C/"
+cp "$A"/workbench/C/{Copy,Delete,MakeDir,Protect,Wait} "$A/local/AmiQuit" "$T/boot/C/"
 script=$T/boot/S/Startup-Sequence; names=()
 printf 'FailAt 30\nIf NOT EXISTS "Work:%s"\nC:MakeDir "Work:%s"\nEndIf\n' "$DRAWER" "$DRAWER" > "$script"
 for app in "$@"; do
     make -s -C "$R/$app"
+    if [ -x "$R/$app/make-drawer.sh" ]; then        # not one program but a whole drawer
+        "$R/$app/make-drawer.sh" "$T/boot/Pay"; n=$(ls -t "$T/boot/Pay" | grep -v '\.info$' | head -1); names+=("$n")
+        # a drawer icon, with no fixed place
+        python3 -c 'import sys; d=bytearray(open(sys.argv[1],"rb").read()); d[58:66]=b"\x80\0\0\0"*2; open(sys.argv[2],"wb").write(d)' "$A/workbench/Utilities.info" "$T/boot/Pay/$n.info"
+        printf 'If EXISTS "Work:%s/%s"\nC:Delete "Work:%s/%s" ALL QUIET FORCE\nEndIf\nC:MakeDir "Work:%s/%s"\nC:Copy "SYS:Pay/%s" "Work:%s/%s" ALL QUIET\nC:Copy "SYS:Pay/%s.info" "Work:%s/%s.info"\nC:Protect "Work:%s/%s/#?" rwed ALL QUIET\n' \
+            "$DRAWER" "$n" "$DRAWER" "$n" "$DRAWER" "$n" "$n" "$DRAWER" "$n" "$n" "$DRAWER" "$n" "$DRAWER" "$n" >> "$script"
+        continue
+    fi
     info=$(ls "$R/$app"/*.info); n=$(basename "$info" .info); names+=("$n")
     cp "$R/$app/$n" "$info" "$T/boot/Pay/"
     printf 'C:Copy "SYS:Pay/%s" "Work:%s/%s"\nC:Copy "SYS:Pay/%s.info" "Work:%s/%s.info"\nC:Protect "Work:%s/%s" rwed\n' \
@@ -54,6 +62,10 @@ timeout -k 5 45 amiberry -G -s use_gui=no -s kickstart_rom_file="$ROM" -s chipse
 unpack() { qemu-img convert -O raw "$T/$1/thea1200_work.vhd" "$T/$1.raw"; "$XDF" "$T/$1.raw" open part=0 + unpack "$T/x-$1" >/dev/null; rm "$T/$1.raw"; }
 unpack old & p=$!; unpack new; wait $p
 for n in "${names[@]}"; do
+    if [ -d "$T/boot/Pay/$n" ]; then
+        f=$(find "$T/x-new" -ipath "*/$DRAWER/$n" -type d); [ -n "$f" ] || die "$n did not arrive on the disk"
+        diff -r -x '*.xdfmeta' "$T/boot/Pay/$n" "$f" || die "$n is damaged on the disk"; continue
+    fi
     f=$(find "$T/x-new" -ipath "*/$DRAWER/$n" -type f); [ -n "$f" ] || die "$n did not arrive on the disk"
     cmp "$f" "$T/boot/Pay/$n" || die "$n is damaged on the disk"
 done

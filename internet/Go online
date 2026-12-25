@@ -1,0 +1,36 @@
+.KEY nothing
+; Connects this Amiga to the internet through the Pico modem on the serial port.
+; Only changes things in memory: after a restart everything is as before.
+FailAt 21
+Assign AmiTCP: ""
+If EXISTS T:online
+  Skip shell
+EndIf
+Assign LIBS: AmiTCP:libs ADD
+If NOT EXISTS ENV:Sana2
+  MakeDir ENV:Sana2
+EndIf
+Copy AmiTCP:db/rhslip0.config ENV:Sana2/rhslip0.config QUIET
+SetEnv HOSTNAME a1200.home
+SetEnv USERNAME amiga
+Echo "Starting AmiTCP..."
+Run >NIL: AmiTCP:AmiTCP
+SYS:Rexxc/WaitForPort AMITCP
+If WARN
+  Ask "AmiTCP did not start. Press Return."
+  Quit 20
+EndIf
+AmiTCP:bin/ifconfig lo0 localhost
+AmiTCP:bin/ifconfig slip0 10.77.0.2 10.77.0.1 netmask 255.255.255.0
+AmiTCP:bin/route add 10.77.0.2 localhost
+AmiTCP:bin/route add default 10.77.0.1
+Echo "This Amiga is 10.77.0.2" >T:online
+AmiTCP:bin/ping >T:ping -c 2 10.77.0.1
+Search >NIL: T:ping " 0% packet loss"
+If WARN
+  Echo "The Pico modem does not answer. Check that it is plugged in and blinking,"
+  Echo "and that Dial is closed. Then restart the Amiga and try again."
+  Ask "Press Return."
+EndIf
+Lab shell
+NewShell "CON:0/20/640/220/Internet/CLOSE" FROM AmiTCP:db/shell

@@ -4,6 +4,7 @@
   dbl:X,Y click:X,Y down:X,Y drag:X,Y up:X,Y rdown:X,Y   mouse, in Workbench screen dots (1280 x 720)
   key:45        press a key (Amiga raw key code in hex: 45 = Esc, 40 = space, 4f/4e = left/right)
   ram:10        the same with the right Amiga key held (menu shortcuts)
+  ctrl:1b       the same with Ctrl held
   wait:2.5      seconds          warp:1 / warp:0   run at full speed / normal speed
   shot:FILE.png take a picture   quit              close the emulator
 """
@@ -41,9 +42,10 @@ for a in sys.argv[1:] or [None]:
     elif k == 'drag': mouse(v, 1); time.sleep(.2)
     elif k == 'rdown': mouse(v, 2)
     elif k == 'up': mouse(v, 0)
-    elif k in ('key', 'ram'):
+    elif k in ('key', 'ram', 'ctrl'):
         n = int(v, 16); keys = [(n, 1), (n, 0)]
         if k == 'ram': keys = [(0x67, 1)] + keys + [(0x67, 0)]
+        if k == 'ctrl': keys = [(0x63, 1)] + keys + [(0x63, 0)]
         for code, state in keys: c('SEND_KEY', code, state); time.sleep(.08)
     elif k == 'wait': time.sleep(float(v))
     elif k == 'warp': c('SET_WARP', v)

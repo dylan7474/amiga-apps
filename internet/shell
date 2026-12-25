@@ -1,0 +1,11 @@
+Path AmiTCP:bin ADD
+Prompt "online> "
+Echo "This Amiga is on the internet. Its address is 10.77.0.2"
+Echo ""
+Echo "  ping -c 4 bbc.co.uk              is it there?"
+Echo "  telnet telehack.com              log in to another computer"
+Echo "  fetch http://aminet.net/... Ram:name      download a file"
+Echo "  ncftp                            FTP"
+Echo ""
+Echo "Ctrl-C stops a command. EndCLI closes this window, and you stay online."
+Echo "Dial cannot be used until you restart the Amiga."
