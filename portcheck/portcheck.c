@@ -7,6 +7,11 @@
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
+typedef ULONG Tag;         /* the Kickstart 1.3 headers do not have it */
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <proto/bsdsocket.h>
 #include <string.h>
 
 /* The emulator's own call, the same one AmiQuit uses. It is normally at F0FF60, and
@@ -128,29 +133,50 @@ static void sayNumber(ULONG n)
     say(t + i);
 }
 
-/* gethostbyname in bsdsocket.library is at -210, name in A0 */
-static ULONG lookup(struct Library *base, const char *name)
+struct Library *SocketBase;
+
+static void sayAddress(ULONG a)
 {
-    register ULONG d0 __asm("d0");
-    register const char *a0 __asm("a0") = name;
-    register struct Library *a6 __asm("a6") = base;
-    __asm volatile ("jsr a6@(-210:W)" : "=r"(d0), "+r"(a0) : "r"(a6) : "d1", "a1", "cc", "memory");
-    return d0;
+    int i;
+    for (i = 24; i >= 0; i -= 8) { sayNumber(a >> i & 255); if (i) say("."); }
+}
+
+/* Connects to 1.1.1.1 by number, so no name lookup is needed. A datagram "connection" sends
+   nothing: it only asks which of our own addresses would be used. Returns 0 or an error number. */
+static LONG reach(LONG type, ULONG *own)
+{
+    struct sockaddr_in to;
+    LONG len = sizeof(to), err = 0, s = socket(AF_INET, type, 0);
+    if (s < 0) return Errno();
+    memset(&to, 0, sizeof(to));
+    to.sin_len = sizeof(to);
+    to.sin_family = AF_INET;
+    to.sin_port = 80;
+    to.sin_addr.s_addr = 0x01010101;
+    if (connect(s, (struct sockaddr *)&to, sizeof(to)) < 0) err = Errno();
+    else if (own) { getsockname(s, (struct sockaddr *)&to, &len); *own = to.sin_addr.s_addr; }
+    CloseSocket(s);
+    return err;
 }
 
 /* Networking comes from the emulator (bsdsocket_emu). Internet also needs the machine itself to be online. */
 static void results(void)
 {
-    struct Library *net;
-    ULONG kb = AvailMem(MEMF_FAST | MEMF_TOTAL) >> 10;
-    say("A. Extra memory: "); sayNumber(kb); say(" KB\n");
-    net = OpenLibrary((STRPTR)"bsdsocket.library", 0);
-    say("B. Networking: "); say(net ? "YES\n" : "no\n");
-    if (net) {
-        say("C. Internet (can take a minute): ");
-        say(lookup(net, "example.com") ? "YES\n" : "no\n");
-        CloseLibrary(net);
-    }
+    ULONG own = 0;
+    LONG err;
+    say("A. Extra memory: "); sayNumber(AvailMem(MEMF_FAST | MEMF_TOTAL) >> 10); say(" KB\n");
+    SocketBase = OpenLibrary((STRPTR)"bsdsocket.library", 0);
+    say("B. Networking: "); say(SocketBase ? "YES\n" : "no\n");
+    if (!SocketBase) return;
+    say("C. This machine's address: ");
+    err = reach(SOCK_DGRAM, &own);
+    if (err) { say("none, error "); sayNumber(err); } else sayAddress(own);
+    say("\nD. Internet by number (can take a minute): ");
+    err = reach(SOCK_STREAM, NULL);
+    if (err) { say("no, error "); sayNumber(err); } else say("YES");
+    say("\nE. Internet by name (can take a minute): ");
+    say(gethostbyname((STRPTR)"example.com") ? "YES\n" : "no\n");
+    CloseLibrary(SocketBase);
 }
 
 int main(int argc, char **argv)
