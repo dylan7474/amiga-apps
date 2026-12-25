@@ -6,6 +6,7 @@ Assign LIBS: AWebPath:Classes ADD
 If NOT EXISTS T:online
   If EXISTS "AWebPath:/Internet/Go online"
     CD "AWebPath:/Internet"
+    Echo >T:quiet "yes"
     Execute "Go online"
     CD AWebPath:
   EndIf

@@ -15,7 +15,7 @@ cp "$A"/db/{AmiTCP.config,inet.access,protocols,rpc,services,hosts,netdb} "$D/db
 echo 'slip dev=AmiTCP:networks/rhslip.device' > "$D/db/interfaces"
 echo 'serial.device 0 115200 10.77.0.2 MTU=1006' > "$D/db/rhslip0.config"
 printf 'HOST 10.77.0.2 a1200.home a1200\nHOST 10.77.0.1 pico.home pico\nDOMAIN home\nNAMESERVER 10.77.0.1\n' > "$D/db/netdb-myhost"
-cp "$H/Go online" "$H/Phobos drive" "$H/Start every time" "$D/"; cp "$H/startup" "$D/db/"; cp "$H/shell" "$D/db/"; cp "$H/Fetch" "$H/Telnet" "$H/Drive" "$H/NetTime" "$D/bin/"
+cp "$H/Go online" "$H/Phobos drive" "$H/Start every time" "$D/"; cp "$H/startup" "$D/db/"; cp "$H/shell" "$D/db/"; cp "$H/Fetch" "$H/Telnet" "$H/Drive" "$H/NetTime" "$H/PicoCheck" "$D/bin/"
 # SSH: BebboSSH by Stefan Franke, GNU licence 3, from Aminet comm/net
 B=${L%/*}/ssh
 if [ ! -d "$B/x/bebbossh" ]; then

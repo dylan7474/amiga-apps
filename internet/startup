@@ -1,11 +1,16 @@
 .KEY nothing
+; autostart 2: Go online looks for this number, and puts the new file here if it is older
 ; Lives in SYS:WBStartup as "Internet" and goes online when the Amiga starts.
 ; The icon "Start every time" in the Internet drawer puts it there and takes it away.
 FailAt 21
 If EXISTS "Work:DJ Apps/Internet/Go online"
   CD "Work:DJ Apps/Internet"
+  Echo >T:quiet "yes"
   Execute "Go online"
   If EXISTS T:online
     AmiTCP:bin/Drive saved
+    If ERROR
+      Ask "Press Return."
+    EndIf
   EndIf
 EndIf

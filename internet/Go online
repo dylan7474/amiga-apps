@@ -6,6 +6,9 @@ Assign AmiTCP: ""
 If EXISTS T:online
   Skip shell
 EndIf
+If EXISTS T:amitcp
+  Skip check
+EndIf
 Assign LIBS: AmiTCP:libs ADD
 If NOT EXISTS ENV:Sana2
   MakeDir ENV:Sana2
@@ -17,6 +20,7 @@ Echo "Starting AmiTCP..."
 Run >NIL: AmiTCP:AmiTCP
 SYS:Rexxc/WaitForPort AMITCP
 If WARN
+  Delete >NIL: T:quiet
   Ask "AmiTCP did not start. Press Return."
   Quit 20
 EndIf
@@ -24,19 +28,38 @@ AmiTCP:bin/ifconfig lo0 localhost
 AmiTCP:bin/ifconfig slip0 10.77.0.2 10.77.0.1 netmask 255.255.255.0
 AmiTCP:bin/route add 10.77.0.2 localhost
 AmiTCP:bin/route add default 10.77.0.1
-Echo "This Amiga is 10.77.0.2" >T:online
-AmiTCP:bin/ping >T:ping -c 2 10.77.0.1
-Search >NIL: T:ping " 0% packet loss"
-If WARN
-  Echo "Waiting for the Pico to join the Wi-Fi..."
-  AmiTCP:bin/ping >T:ping -c 15 10.77.0.1
-  Search >NIL: T:ping "bytes from"
-EndIf
-If WARN
+Echo "started" >T:amitcp
+Lab check
+AmiTCP:bin/PicoCheck
+If ERROR
   Echo "The Pico modem does not answer. Check that it is plugged in and blinking,"
-  Echo "and that Dial is closed. Then restart the Amiga and try again."
+  Echo "and that Dial is closed. Then restart the Amiga."
+  Delete >NIL: T:quiet
   Ask "Press Return."
+  Quit 10
 EndIf
+If WARN
+  Echo "The Pico is there, but it has no Wi-Fi. To change the network: open Web browser,"
+  Echo "and Pico settings at the bottom of its first page."
+  Echo "This Amiga is 10.77.0.2" >T:online
+  Delete >NIL: T:quiet
+  Ask "Press Return."
+  Quit 5
+EndIf
+Echo "This Amiga is 10.77.0.2" >T:online
 AmiTCP:bin/NetTime
+; An older copy of the autostart is replaced, once
+If EXISTS SYS:WBStartup/Internet
+  Search >NIL: SYS:WBStartup/Internet "autostart 2"
+  If WARN
+    Copy AmiTCP:db/startup SYS:WBStartup/Internet QUIET
+    Copy AmiTCP:db/startup.info SYS:WBStartup/Internet.info QUIET
+  EndIf
+EndIf
 Lab shell
-NewShell "CON:0/20/640/220/Internet/CLOSE" FROM AmiTCP:db/shell
+; T:quiet: something else wanted the internet, so no window is needed
+If EXISTS T:quiet
+  Delete >NIL: T:quiet
+Else
+  NewShell "CON:0/20/640/220/Internet/CLOSE" FROM AmiTCP:db/shell
+EndIf

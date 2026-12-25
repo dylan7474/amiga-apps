@@ -69,6 +69,9 @@ settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
 
 - **Drive** `saved` uses the drive saved on the Pico's settings page (`http://10.77.0.1`), and `Phobos drive` does this first. With
   **Start every time** on, a saved drive appears by itself at each start.
+- **PicoCheck**: is the Pico there, and has it Wi-Fi? `Go online` uses it, because AmiTCP's `ping` can hang when nothing answers.
+- When the autostart, Phobos drive or Web browser goes online, no Internet window opens (`T:quiet`), and the Starting window closes
+  after 2 seconds. In an IconX icon `DELAY=0` means "wait for Ctrl-C", not "close at once".
 - **NetTime** `[server]`: sets the clock by SNTP, in UK time with summer time. `Go online` runs it.
 - The icon **Start every time** puts `Internet` into SYS:WBStartup, or takes it out again: going online at every start.
 
