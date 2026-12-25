@@ -95,7 +95,7 @@ static int work(const UBYTE *f, LONG size)
     if (!a || strncmp(a, "OK", 2)) { printf("The Pico says: %s\nTry again.\n", a ? a : "nothing"); return 10; }
     printf("All well. The Pico restarts now: leave it plugged in.\n");
     Delay(400);
-    for (i = 0; i < 20; i++) {
+    for (i = 0; i < 6; i++) {
         if ((a = ask("/update/version", NULL, 0, 5))) {
             printf("In the Pico now: version %s\n", a + 3);
             if (strcmp(a, old)) { printf("Done.\n"); return 0; }
@@ -104,7 +104,9 @@ static int work(const UBYTE *f, LONG size)
         if (SetSignal(0, 0) & SIGBREAKF_CTRL_C) break;
         Delay(100);
     }
-    printf("The Pico is not back on the line yet. Double-click Go online.\n");
+    /* THEA1200 keeps the lost USB connection until its power goes off */
+    printf("The Pico has the new version, but this Amiga has lost the line to it.\n"
+           "Switch the Amiga off and on again. Leave the Pico plugged in.\n");
     return 5;
 }
 
