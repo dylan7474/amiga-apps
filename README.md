@@ -44,6 +44,10 @@ It only uses calls from Kickstart 1.3 and is built for a plain 68000, so it shou
     tools/to-stick.sh --dry-run dial
     AMIGA_EXTRA="-s serial_port=/dev/ttyUSB0" tools/hidden-amiga.sh start
 
+The Modem menu has Ping, Call an address, Hang up and Test the line (sends 8192 letters at 9600 to 115200 and keeps the
+fastest speed that loses none; needs our Pico modem). The Phone book menu comes from the text file `Dial.book` beside the
+program, one `Name|host:port` on each line, up to 20.
+
 ![Dial](docs/dial.png)
 
 ## Building

@@ -6,6 +6,7 @@
 #include <devices/serial.h>
 #include <devices/conunit.h>
 #include <intuition/intuition.h>
+#include <workbench/startup.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <proto/intuition.h>
@@ -24,19 +25,49 @@ static UBYTE serByte, conByte, buf[512];
 
 /* ---- menus: Kickstart 1.3 style ---- */
 #define TXT(s) { 0, 1, JAM1, 2, 1, NULL, (UBYTE *)s, NULL }
-enum { M_CHECK, M_TELEHACK, M_HANGUP, M_CLEAR, M_QUIT, ITEMS };
+enum { M_CHECK, M_PING, M_CALL, M_HANGUP, M_TEST, M_CLEAR, M_QUIT, ITEMS };
 static struct IntuiText labels[ITEMS] = {
-    TXT("Check modem"), TXT("Dial Telehack"), TXT("Hang up"), TXT("Clear window"), TXT("Quit")
+    TXT("Check modem"), TXT("Ping..."), TXT("Call an address..."), TXT("Hang up"),
+    TXT("Test the line"), TXT("Clear window"), TXT("Quit")
 };
-static const UBYTE keys[ITEMS] = "KTHLQ";
-static struct MenuItem items[ITEMS];
-static struct Menu menu = { NULL, 4, 0, 60, 10, MENUENABLED, (BYTE *)"Modem", items };
+static const UBYTE keys[ITEMS] = "KPAHTLQ";
+
+/* The phone book is the file Dial.book beside the program: one "Name|host:port" on each line. */
+#define ENTRIES 20
+static const char firstBook[] =
+    "Telehack|telehack.com:23\n"
+    "Level 29 BBS|bbs.fozztexx.com:23\n"
+    "Retrocampus BBS|bbs.retrocampus.com:23\n"
+    "20 For Beers BBS|20forbeers.com:1337\n"
+    "Dark Realms BBS|darkrealms.ca:23\n"
+    "Star Wars film|towel.blinkenlights.nl:23\n"
+    "Discworld game|discworld.starturtle.net:4242\n"
+    "Chess club|freechess.org:5000\n"
+    "DX cluster GB7DJK|gb7djk.dxcluster.net:7300\n"
+    "DX cluster VE7CC|dxc.ve7cc.net:23\n";
+static char book[2048];
+static char *numbers[ENTRIES];
+static struct IntuiText names[ENTRIES];
+static struct MenuItem items[ITEMS], entries[ENTRIES];
+static struct Menu bookMenu = { NULL, 74, 0, 90, 10, MENUENABLED, (BYTE *)"Phone book", entries };
+static struct Menu menu = { &bookMenu, 4, 0, 60, 10, MENUENABLED, (BYTE *)"Modem", items };
+
+/* What the keys and the modem's answers are being used for */
+static enum { TERMINAL, ASK_PING, ASK_CALL } mode;
+static char typed[80], heard[80];
+static int ntyped, nheard;
+static BOOL inCall, testing, counting;
+static LONG letters;
+static int speedNo;
+static const LONG speeds[] = { 960, 1920, 3840, 11520 };
+#define SPEEDS 4
+static LONG best;
 
 static struct NewWindow nw = {
     0, 12, 640, 188, -1, -1,
     CLOSEWINDOW | MENUPICK,
     WINDOWCLOSE | WINDOWDRAG | WINDOWDEPTH | WINDOWSIZING | SMART_REFRESH | ACTIVATE,
-    NULL, NULL, (UBYTE *)"Dial - 9600 baud", NULL, NULL, 320, 80, -1, -1, WBENCHSCREEN
+    NULL, NULL, (UBYTE *)"Dial", NULL, NULL, 320, 80, -1, -1, WBENCHSCREEN
 };
 
 static void show(const UBYTE *s, LONG n)
@@ -69,6 +100,66 @@ static void toModem(const char *s, LONG n)
     DoIO((struct IORequest *)serWrite);
 }
 static void command(const char *s) { toModem(s, strlen(s)); }
+
+static void commandNumber(const char *s, LONG n)
+{
+    char t[12];
+    int i = 11;
+    t[i] = 0;
+    do { t[--i] = '0' + n % 10; n /= 10; } while (n);
+    command(s); command(t + i); command("\r");
+}
+
+static void hangUp(void)                        /* needs a second of silence each side */
+{
+    if (inCall) { Delay(60); command("+++"); Delay(75); }
+    command("ATH0\r");
+    inCall = FALSE;
+    Delay(25);
+}
+
+static void call(const char *where)
+{
+    if (inCall) hangUp();
+    command("ATDT\""); command(where); command("\"\r");
+}
+
+/* ---- line test: the modem sends 8192 letters, we count what arrives ---- */
+static void nextTest(void)
+{
+    letters = 0; counting = FALSE;
+    commandNumber("AT+TEST=", speeds[speedNo]);
+}
+
+static void testDone(void)
+{
+    say("\r\n"); sayNumber(speeds[speedNo] * 10); say(" baud: ");
+    if (letters == 8192) { say("nothing lost\r\n"); best = speeds[speedNo]; }
+    else { sayNumber(8192 - letters); say(" of 8192 characters LOST\r\n"); }
+    if (letters == 8192 && ++speedNo < SPEEDS) { nextTest(); return; }
+    testing = FALSE;
+    if (best) {
+        say("Using "); sayNumber(best * 10); say(" baud from now on.\r\n");
+        commandNumber("AT+SPEED=", best);
+    } else say("Even the slowest speed lost some.\r\n");
+}
+
+/* Follows the modem's answers: are we in a call, and how is the test going? */
+static void listen(const UBYTE *s, LONG n)
+{
+    while (n--) {
+        UBYTE c = *s++;
+        if (testing && c == '<') { counting = TRUE; continue; }
+        if (counting && c >= 'A' && c <= 'Z') letters++;
+        if (counting && c == '>') counting = FALSE;
+        if (c != '\r' && c != '\n') { if (nheard < (int)sizeof(heard) - 1) heard[nheard++] = c; continue; }
+        heard[nheard] = 0; nheard = 0;
+        if (!strncmp(heard, "CONNECT ", 8)) inCall = TRUE;
+        else if (!strcmp(heard, "NO CARRIER")) inCall = FALSE;
+        else if (testing && !strcmp(heard, "OK")) testDone();
+        else if (testing && !strcmp(heard, "ERROR")) { testing = counting = FALSE; say("This modem has no line test.\r\n"); }
+    }
+}
 
 static void askSerial(void)
 {
@@ -150,14 +241,31 @@ static void fromModem(void)
         DoIO((struct IORequest *)serWrite);
         n += serWrite->IOSer.io_Actual;
     }
-    if (n) showRemote(buf, n);
+    if (n && !testing) showRemote(buf, n);      /* the test only shows its results */
     askSerial();
+    if (n) listen(buf, n);
 }
 
 static void fromKeys(void)
 {
     WaitIO((struct IORequest *)conRead);
     conBusy = FALSE;
+    if (mode != TERMINAL) {                     /* typing an address for Ping or Call */
+        if (conByte == 13) {
+            typed[ntyped] = 0;
+            say("\r\n");
+            if (ntyped && mode == ASK_CALL) call(typed);
+            else if (ntyped) { command("AT+PING\""); command(typed); command("\"\r"); }
+            mode = TERMINAL;
+        } else if (conByte == 27) { say("\r\n"); mode = TERMINAL; }
+        else if (conByte == 8 || conByte == 127) { if (ntyped) { ntyped--; say("\b \b"); } }
+        else if (conByte > ' ' && conByte < 127 && conByte != '"' && ntyped < (int)sizeof(typed) - 1) {
+            typed[ntyped++] = conByte;
+            show(&conByte, 1);
+        }
+        askKey();
+        return;
+    }
     /* The Amiga starts cursor keys with one byte, 9B. Other computers expect ESC [ */
     if (conByte == 0x9B) toModem("\033[", 2);
     else toModem((char *)&conByte, 1);
@@ -189,25 +297,71 @@ static void openSerial(void)
     *serWrite = *serRead;                       /* a second request for the same port */
     serWrite->IOSer.io_Message.mn_ReplyPort = conPort;
     serOpen = TRUE;
-    say("Serial port open at 9600. Choose Check modem from the menu: it should say OK.\r\n");
+    say("Ready. Hold the right mouse button for the menus. Check modem should say OK.\r\n");
     askSerial();
+}
+
+static void ask(int what, const char *question)
+{
+    if (inCall && what == ASK_PING) hangUp();   /* the modem cannot ping during a call */
+    ntyped = 0;
+    mode = what;
+    say("\r\n"); say(question);
 }
 
 static BOOL menuPick(UWORD code)
 {
     while (code != MENUNULL) {
         struct MenuItem *it = ItemAddress(&menu, code);
-        switch (ITEMNUM(code)) {
+        if (testing) say("\r\nWait for the line test to finish.\r\n");
+        else if (MENUNUM(code) == 1) { mode = TERMINAL; call(numbers[ITEMNUM(code)]); }
+        else switch (ITEMNUM(code)) {
         case M_CHECK:    command("AT\r"); break;
-        case M_TELEHACK: command("ATDT\"telehack.com:23\"\r"); break;
-        case M_HANGUP:                          /* needs a second of silence each side */
-            Delay(60); command("+++"); Delay(75); command("ATH0\r"); break;
+        case M_PING:     ask(ASK_PING, "Ping which address? (for example bbc.co.uk) "); break;
+        case M_CALL:     ask(ASK_CALL, "Call which address? (for example telehack.com:23) "); break;
+        case M_HANGUP:   hangUp(); break;
+        case M_TEST:
+            if (inCall) hangUp();
+            say("\r\nTesting. This takes about 20 seconds.\r\n");
+            testing = TRUE; speedNo = 0; best = 0;
+            nextTest();
+            break;
         case M_CLEAR:    say("\014"); break;
-        case M_QUIT:     return FALSE;
         }
+        if (MENUNUM(code) == 0 && ITEMNUM(code) == M_QUIT) return FALSE;
         code = it->NextSelect;
     }
     return TRUE;
+}
+
+/* Reads Dial.book, or makes it the first time. Returns the number of entries. */
+static int openBook(void)
+{
+    extern struct WBStartup *_WBenchMsg;
+    BPTR f, old = 0;
+    LONG n = 0;
+    int count = 0;
+    char *p;
+
+    if (_WBenchMsg) old = CurrentDir(_WBenchMsg->sm_ArgList->wa_Lock);      /* the program's drawer */
+    if ((f = Open("Dial.book", MODE_OLDFILE))) { n = Read(f, book, sizeof(book) - 1); Close(f); }
+    else if ((f = Open("Dial.book", MODE_NEWFILE))) { Write(f, (APTR)firstBook, sizeof(firstBook) - 1); Close(f); }
+    if (_WBenchMsg) CurrentDir(old);
+    if (n <= 0) strcpy(book, firstBook); else book[n] = 0;
+    for (p = book; *p && count < ENTRIES;) {
+        char *line = p, *bar;
+        while (*p && *p != '\n') p++;
+        if (*p) *p++ = 0;
+        if ((bar = strchr(line, '\r'))) *bar = 0;
+        if (!(bar = strchr(line, '|')) || !bar[1]) continue;
+        *bar = 0;
+        if (bar - line > 24) line[24] = 0;
+        names[count].FrontPen = 0; names[count].BackPen = 1; names[count].DrawMode = JAM1;
+        names[count].LeftEdge = 2; names[count].TopEdge = 1;
+        names[count].IText = (UBYTE *)line;
+        numbers[count++] = bar + 1;
+    }
+    return count;
 }
 
 static struct MsgPort *newPort(void)            /* CreateMsgPort needs Kickstart 2 */
@@ -242,7 +396,7 @@ static void *newIO(struct MsgPort *p, LONG size)
 int main(void)
 {
     BOOL run = TRUE;
-    int i;
+    int i, count;
 
     IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 33);
     if (!IntuitionBase) return 20;
@@ -258,11 +412,20 @@ int main(void)
     for (i = 0; i < ITEMS; i++) {
         items[i].NextItem = i + 1 < ITEMS ? &items[i + 1] : NULL;
         items[i].TopEdge = i * 11;
-        items[i].Width = 180; items[i].Height = 11;
+        items[i].Width = 210; items[i].Height = 11;
         items[i].Flags = ITEMTEXT | ITEMENABLED | HIGHCOMP | COMMSEQ;
         items[i].ItemFill = &labels[i];
         items[i].Command = keys[i];
     }
+    count = openBook();
+    for (i = 0; i < count; i++) {
+        entries[i].NextItem = i + 1 < count ? &entries[i + 1] : NULL;
+        entries[i].TopEdge = i * 11;
+        entries[i].Width = 220; entries[i].Height = 11;
+        entries[i].Flags = ITEMTEXT | ITEMENABLED | HIGHCOMP;
+        entries[i].ItemFill = &names[i];
+    }
+    if (!count) menu.NextMenu = NULL;
     SetMenuStrip(win, &menu);
 
     conWrite->io_Data = win;
