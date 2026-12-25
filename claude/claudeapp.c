@@ -36,6 +36,7 @@
 #define INROWS   6
 #define HIST     20
 #define MARGIN   4
+#define DARK(i)  ((i) == P_BG || (i) == P_YOUBG || (i) == P_CODEBG || (i) == P_BAR || (i) == P_BTNTEXT)
 #define PREFS    "ENVARC:Claude.prefs"
 #define BOLD 2
 #define CODE 3
@@ -61,8 +62,8 @@ static struct TextAttr ta = { (STRPTR)fontname, 13, 0, 0 };
 static LONG wx = -1, wy, ww, wh;
 static LONG x0, y0, cw, ch, base, cols = 80, vis, barY, barH, inY, inRows = 1, areaW, x1, y1;
 static BOOL dText, dBar, dIn, dAll;
-enum { P_BG, P_TEXT, P_DIM, P_YOU, P_YOUBG, P_CODE, P_CODEBG, P_HEAD, P_ERR, P_BAR, P_BARTEXT, P_BTN, NPENS };
-static const ULONG rgb[NPENS] = { 0xF6F4EE, 0x101010, 0x707070, 0x102C80, 0xD4E0F4, 0x5A2A08, 0xE6E2D6, 0x9C3A10, 0xB00010, 0x3C4654, 0xFFFFFF, 0xD8D8D8 };
+enum { P_BG, P_TEXT, P_DIM, P_YOU, P_YOUBG, P_CODE, P_CODEBG, P_HEAD, P_ERR, P_BAR, P_BARTEXT, P_BTN, P_BTNTEXT, NPENS };
+static const ULONG rgb[NPENS] = { 0x000000, 0xFFFFFF, 0xA8A8A8, 0x90D8FF, 0x10242E, 0xFFD890, 0x242424, 0xFFFF90, 0xFF9080, 0x303C48, 0xFFFFFF, 0xD0D0D0, 0x000000 };
 static LONG pen[NPENS], mine[NPENS];           /* mine: to give back */
 static BOOL got[NPENS];
 
@@ -225,7 +226,7 @@ static void drawbar(void)
         for (i = 0; i < 3; i++) {
             LONG w = (strlen(btn[i]) + 2) * cw;
             box(x, barY + 1, x + w - 1, barY + barH - 2, P_BTN);
-            put(x + cw, barY + 3, btn[i], strlen(btn[i]), P_TEXT, P_BTN);
+            put(x + cw, barY + 3, btn[i], strlen(btn[i]), P_BTNTEXT, P_BTN);
             btnX[i][0] = x; btnX[i][1] = x + w - 1; x += w + cw;
         }
     } else put(x, barY + 3, status, strlen(status), P_BARTEXT, P_BAR);
@@ -625,9 +626,9 @@ int main(int argc, char **argv)
     for (i = 0; i < NPENS; i++) {
         ULONG c = rgb[i];
         pen[i] = ObtainBestPen(scr->ViewPort.ColorMap, (c >> 16 & 255) * 0x01010101UL, (c >> 8 & 255) * 0x01010101UL, (c & 255) * 0x01010101UL, OBP_Precision, PRECISION_GUI, TAG_DONE);
-        mine[i] = pen[i]; got[i] = pen[i] >= 0; if (!got[i]) pen[i] = i == P_BG || i == P_YOUBG || i == P_CODEBG || i == P_BTN || i == P_BARTEXT ? 0 : 1;
+        mine[i] = pen[i]; got[i] = pen[i] >= 0; if (!got[i]) pen[i] = DARK(i) ? 1 : 2;
     }
-    for (i = 0; i < NPENS; i++) if (pen[i] == pen[P_BG] && i != P_BG && i != P_YOUBG && i != P_CODEBG && i != P_BTN && i != P_BARTEXT) pen[i] = pen[P_TEXT];
+    for (i = 0; i < NPENS; i++) if (pen[i] == pen[P_BG] && !DARK(i)) pen[i] = pen[P_TEXT];      /* few colours: never black on black */
     size = scr->WBorTop + scr->Font->ta_YSize + 1;
     prop = NewObject(NULL, "propgclass", GA_ID, 1, GA_RelRight, -13, GA_Top, size + 1, GA_Width, 10, GA_RelHeight, -(LONG)size - 12, GA_RightBorder, TRUE,
         GA_RelVerify, TRUE, GA_Immediate, TRUE, GA_FollowMouse, TRUE, PGA_Freedom, FREEVERT, PGA_NewLook, TRUE, PGA_Borderless, TRUE,

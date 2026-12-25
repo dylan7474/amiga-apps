@@ -71,6 +71,7 @@ the drawer changes, except that the icon `Start every time` adds or removes `Int
 
 - **Drive** `saved` uses the drive saved on the Pico's settings page (`http://10.77.0.1`), and `Phobos drive` does this first. With
   **Start every time** on, a saved drive appears by itself at each start.
+- **PicoUpdate** `FILE.pup` puts a new program into the Pico over its USB cable (made in the bridge repo); `Update Pico` is its icon script.
 - **PicoCheck**: is the Pico there, and has it Wi-Fi? `Go online` uses it, because AmiTCP's `ping` can hang when nothing answers.
 - When the autostart, Phobos drive or Web browser goes online, no Internet window opens (`T:quiet`), and the Starting window closes
   after 2 seconds. In an IconX icon `DELAY=0` means "wait for Ctrl-C", not "close at once".

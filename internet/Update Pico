@@ -1,0 +1,9 @@
+.KEY nothing
+; Puts the program pico-modem.pup, which lies beside this file, into the Pico over its USB cable.
+FailAt 21
+If NOT EXISTS T:online
+  Echo "Double-click Go online first."
+Else
+  PicoUpdate pico-modem.pup
+EndIf
+Ask "Press Return."

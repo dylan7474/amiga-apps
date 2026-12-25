@@ -228,7 +228,7 @@ class Link:
             else: self.md.feed(t); self.md.end(); self.send('Ln')
         self.ready()
     def say(self, t):
-        for l in t.split('\n')[:30]: self.send('Lu' + plain(l))
+        for l in t.split('\n')[:30]: self.send('Lu> ' + plain(l))
         self.send('Ln')
     def command(self, l):
         c, a = l[:1], l[1:]
