@@ -1,10 +1,14 @@
 Path AmiTCP:bin ADD
+Alias ssh AmiTCP:bin/bebbossh
+Alias scp AmiTCP:bin/bebboscp
 Prompt "online> "
 Echo "This Amiga is on the internet. Its address is 10.77.0.2"
 Echo ""
 Echo "  ping -c 4 bbc.co.uk              is it there?"
 Echo "  telnet telehack.com              log in to another computer"
+Echo "  ssh name@192.168.50.2            the same, encrypted"
 Echo "  fetch http://aminet.net/... Ram:name      download a file"
+Echo "  drive server/share Name          a network drive, to read"
 Echo "  ncftp                            FTP"
 Echo ""
 Echo "Ctrl-C stops a command. EndCLI closes this window, and you stay online."

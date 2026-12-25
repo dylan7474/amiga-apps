@@ -41,8 +41,8 @@ for app in "$@"; do
     make -s -C "$R/$app"
     if [ -x "$R/$app/make-drawer.sh" ]; then        # not one program but a whole drawer
         "$R/$app/make-drawer.sh" "$T/boot/Pay"; n=$(ls -t "$T/boot/Pay" | grep -v '\.info$' | head -1); names+=("$n")
-        # a drawer icon, with no fixed place
-        python3 -c 'import sys; d=bytearray(open(sys.argv[1],"rb").read()); d[58:66]=b"\x80\0\0\0"*2; open(sys.argv[2],"wb").write(d)' "$A/workbench/Utilities.info" "$T/boot/Pay/$n.info"
+        # a drawer icon, with no fixed place; its window opens 320 x 110
+        python3 -c 'import sys; d=bytearray(open(sys.argv[1],"rb").read()); d[58:66]=b"\x80\0\0\0"*2; d[82:86]=bytes([1,64,0,110]); open(sys.argv[2],"wb").write(d)' "$A/workbench/Utilities.info" "$T/boot/Pay/$n.info"
         printf 'If EXISTS "Work:%s/%s"\nC:Delete "Work:%s/%s" ALL QUIET FORCE\nEndIf\nC:MakeDir "Work:%s/%s"\nC:Copy "SYS:Pay/%s" "Work:%s/%s" ALL QUIET\nC:Copy "SYS:Pay/%s.info" "Work:%s/%s.info"\nC:Protect "Work:%s/%s/#?" rwed ALL QUIET\n' \
             "$DRAWER" "$n" "$DRAWER" "$n" "$DRAWER" "$n" "$n" "$DRAWER" "$n" "$n" "$DRAWER" "$n" "$DRAWER" "$n" >> "$script"
         continue

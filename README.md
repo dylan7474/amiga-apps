@@ -60,6 +60,14 @@ settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
 
 - **Fetch** `http://address/file [name]`: downloads to a file. No https.
 - **Telnet** `host [port]`: Ctrl-] hangs up. AmiTCP's own telnet hangs when the other end closes.
+- **ssh / scp**: BebboSSH. Its programs ask for bsdsocket.library 4 but use nothing AmiTCP 3 lacks, so `make-drawer.sh`
+  changes that one number. Tested as far as the password prompt of a real OpenSSH server.
+- **Drive** `server/share [Name] [write]`: a Windows (Samba) share on the Workbench, with smb2-handler. It asks for the name
+  and password, and only a hash goes to the handler, in a RAM file that is deleted. Read only unless `write` is added.
+  The `Phobos drive` icon does this for one share.
+
+Drive, measured with Samba 4.25: reading 10 KB a second, writing about 2 KB a second (AmiTCP sends 512-byte pieces, cause not
+found). Files were identical both ways.
 
 Measured in Amiberry with the real Pico: 11 KB a second, 211 KB file identical.
 
