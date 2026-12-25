@@ -1,0 +1,11 @@
+.KEY nothing
+; Starts AWeb. Only changes things in memory: AWeb's own settings are kept on the System disk if you save them.
+FailAt 21
+Assign AWebPath: ""
+Assign LIBS: AWebPath:Classes ADD
+If NOT EXISTS ENV:AWeb3
+  MakeDir ENV:AWeb3
+  Copy AWebPath:Settings ENV:AWeb3 QUIET
+EndIf
+Stack 40000
+AWebPath:AWeb file:///AWebPath:start.html

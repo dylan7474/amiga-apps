@@ -7,6 +7,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 |---|---|
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
+| [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, a Go online icon, and small Fetch and Telnet programs |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
@@ -72,6 +73,14 @@ found). Files were identical both ways.
 Measured in Amiberry with the real Pico: 11 KB a second, 211 KB file identical.
 
 ![Internet](docs/internet.png)
+
+## Browser
+
+`tools/to-stick.sh browser` makes the drawer `Browser`: AWeb 3.5.09 and the ClassAct 2 parts it needs, both fetched from
+Aminet and not kept here. The icon only makes assigns and settings in memory. No https, so use FrogFind for modern sites: it
+turns them into simple pages. Tested in Amiberry with its own network, not yet through AmiTCP and the Pico.
+
+![Browser](docs/browser.png)
 
 ## Building
 

@@ -16,8 +16,14 @@ dry=; [ "${1:-}" = --dry-run ] && { dry=1; shift; }
 [ $# -gt 0 ] || die "say which app, for example: tools/to-stick.sh galaxian"
 
 DEV=$(lsblk -rpno NAME,LABEL | awk -v l="$LABEL" '$2==l{print $1; exit}')
-[ -n "$DEV" ] || die "no USB stick called $LABEL is plugged in"
-[ "$(lsblk -dno RM "$DEV")" = 1 ] || die "$DEV is not a removable stick"
+last=
+if [ -z "$DEV" ] && [ -n "$dry" ]; then         # a dry run can do with the newest backup, which may be older than the stick
+    last=$(ls -dt "$A"/backups/*/ | while read -r b; do [ -f "$b/thea1200_work.vhd" ] && { echo "$b"; break; }; done)
+    [ -n "$last" ] || die "no stick, and no backup to test with"; echo "No stick: testing with the backup $last"
+else
+    [ -n "$DEV" ] || die "no USB stick called $LABEL is plugged in"
+    [ "$(lsblk -dno RM "$DEV")" = 1 ] || die "$DEV is not a removable stick"
+fi
 mine=
 mount_stick() {     # $1 = ro or rw
     M=$(findmnt -no TARGET "$DEV" || true)
@@ -28,10 +34,13 @@ trap unmount_stick EXIT
 
 rm -rf "$T/old" "$T/new" "$T/boot" "$T/x-old" "$T/x-new"
 mkdir -p "$T"/{old,new,home,x-old,x-new} "$T"/boot/{C,S,Pay}
-mount_stick ro
-cp "$M"/thea1200_* "$T/old/"
-unmount_stick
-B=$A/backups/$(date +%Y-%m-%d-%H%M%S); mkdir -p "$B"; cp "$T"/old/* "$B/"; echo "Backup: $B"
+if [ -n "$last" ]; then cp "$last"/thea1200_* "$T/old/"
+else
+    mount_stick ro
+    cp "$M"/thea1200_* "$T/old/"
+    unmount_stick
+    B=$A/backups/$(date +%Y-%m-%d-%H%M%S); mkdir -p "$B"; cp "$T"/old/* "$B/"; echo "Backup: $B"
+fi
 cp "$T"/old/*.vhd "$T/new/"
 
 cp "$A"/workbench/C/{Copy,Delete,MakeDir,Protect,Wait} "$A/local/AmiQuit" "$T/boot/C/"
