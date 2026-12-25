@@ -21,6 +21,8 @@ The command `amiga` (same file, other name) lets opencode run something on the A
 import base64, difflib, hashlib, json, os, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 HOME = os.path.expanduser('~'); PORT = int(os.environ.get('OPENCODE_LINK_PORT', 7476)); API = os.environ.get('OPENCODE_LINK_API', 'http://127.0.0.1:4096')
 TOP = os.environ.get('OPENCODE_LINK_TOP', '/projects'); AMIGA_TOP = os.environ.get('OPENCODE_LINK_AMIGA', 'Phobos:Projects')
+PUB = os.environ.get('OPENCODE_LINK_PUB', HOME + '/.local/state/opencode-publish'); REPO = os.environ.get('OPENCODE_LINK_REPO', 'git@github.com:dylan7474/amiga-apps.git')
+PUB_AS = ('Dylan Jones', '112658365+dylan7474@users.noreply.github.com'); PUB_WEB = 'https://github.com/dylan7474/amiga-apps/tree/main/'
 KEEP = os.environ.get('OPENCODE_LINK_KEEP', HOME + '/.local/state/opencode-link-keep')
 STATE = os.environ.get('OPENCODE_LINK_STATE', HOME + '/.local/state/opencode-link.json'); SOCK = os.environ.get('OPENCODE_LINK_SOCK', HOME + '/.local/state/amiga.sock')
 FREE = 'openrouter/nvidia/nemotron-3.5-super-vl:free'
@@ -212,6 +214,26 @@ def patch(a, b):                            # like opencode's own, for the copie
     a, b = [(x or b'').decode('utf-8', 'replace').splitlines() for x in (a, b)]
     return '\n'.join(list(difflib.unified_diff(a, b, lineterm='', n=2))[2:])
 
+# ---- publishing: what must never go to a public place, and what the user should look at first
+NEVER = [('a private key', rb'BEGIN [A-Z ]*PRIVATE KEY'), ('an access key', rb'sk-[A-Za-z0-9_-]{20}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_\w{20}|AKIA[0-9A-Z]{16}|xox[abp]-\w{10}')]
+LOOK = [('an address in your house', rb'\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+\b'), ('an e-mail address', rb'[\w.+-]+@[\w-]+\.[a-z]{2,}'), ('a home folder', rb'/home/\w+'),
+        ('something like a password', rb'(?i)(?:passw(?:or)?d|passphrase|secret|token|api_?key)["\']?\s*[:=]\s*["\']?[^\s"\';]{4}')]
+def check(name, b):                         # (what forbids it, what to look at)
+    low = name.lower(); bad = []; look = []
+    if re.search(r'\.(rom|adf|adz|dms|hdf|hdz|vhd|library|device|font)$', low) or b[:2] == b'\x11\x11' or b[:4] == b'\x11\x14\x4e\xf9' or b[:4] == b'DOS\0' or b[:3] == b'DOS' and len(b) > 800000: bad.append('looks like an Amiga ROM, disk or system file')
+    if re.search(r'(^|/)(\.env|id_[a-z0-9]+|.*\.(pem|key|ppk))$', low): bad.append('is a file for keys or passwords')
+    if len(b) > 5000000: bad.append('is larger than 5 MB')
+    for l, t in enumerate(b.split(b'\n'), 1):
+        bad += ['line %d has %s' % (l, w) for w, p in NEVER if re.search(p, t)]; look += ['line %d has %s' % (l, w) for w, p in LOOK if re.search(p, t)]
+    if b'\0' in b[:4000] and b[:4] not in (b'FORM', b'\x89PNG'): look.append('is not text: is it your own?')
+    return bad, look
+def git(*a, d=None, bad=True, t=60):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_SSH_COMMAND='ssh -i %s/.ssh/amiga-apps -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile=%s/.ssh/github_hosts' % (HOME, HOME))
+    try: x = subprocess.run(['git', '-C', d or PUB + '/repo', '-c', 'user.name=' + PUB_AS[0], '-c', 'user.email=' + PUB_AS[1]] + list(a), capture_output=True, text=True, env=env, timeout=t)
+    except subprocess.TimeoutExpired: raise Trouble('GitHub did not answer in time. Try /publish again.')
+    if x.returncode and bad: raise Trouble('git %s: %s' % (a[0], (x.stderr.strip().split('\n') or ['?'])[-1][:200]))
+    return x.stdout.strip() if not x.returncode else ''
+
 def in_git(d): return subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'], capture_output=True).returncode == 0
 
 class Link:
@@ -291,7 +313,7 @@ class Link:
             if t == 'session.execution.failed': self.finish()
         elif t == 'session.execution.interrupted': self.md.end(); self.info('Stopped.'); self.finish()
         elif t in ('session.execution.succeeded', 'session.idle'):
-            if self.busy: self.finish()
+            if self.busy: self.finish(True)
         elif t == 'session.usage.updated': self.cost = d.get('cost') or 0
         elif t == 'session.renamed': self.title = d.get('title', ''); self.send('T' + plain(self.title)[:60])
         elif t == 'permission.asked': self.ask({'kind': 'perm', 'id': d['id'], 'what': d.get('resources') or [], 'action': d.get('action', '?')})
@@ -300,13 +322,16 @@ class Link:
             try: api('DELETE', '/api/session/%s/form/%s' % (self.sid, d.get('id') or d.get('formID')))
             except Trouble: pass
     def keep(self): return None if not self.sid or in_git(self.dir) else Keep(self.sid, self.dir)
-    def finish(self):
+    after = None
+    def finish(self, good=False):
         self.md.end(); self.tools = {}; self.note = ''; self.spoke = False
         for a in [a for a in self.asks if a['kind'] == 'perm']: self.unask(a['id'])
         self.bar(); self.save(); icons()
         try: k = self.keep(); k and k.end()
         except OSError as e: self.error('No copy kept for /undo: %s' % e)
-        self.ready()
+        d, self.after = self.after, None
+        if d and good: self.away(self.publish, d, True)
+        else: self.ready()
     # ---- questions
     def ask(self, a):
         if any(x['id'] == a['id'] for x in self.asks): return
@@ -314,6 +339,7 @@ class Link:
         if len(self.asks) == 1: self.question()
     def question(self):
         a = self.asks[0]
+        if a['kind'] == 'publish': self.send('QPut this on GitHub, where anyone can see it?'); return
         if a['kind'] == 'amiga': self.send('Lc' + plain(a['cmd'])[:600]); self.send('QRun this on the Amiga?'); return
         for w in a['what'][:12]:
             for l in str(w).split('\n')[:12]: self.send('Lc' + plain(l)[:600])
@@ -324,7 +350,11 @@ class Link:
     def answer(self, c):
         if not self.asks: return
         a = self.asks[0]
-        if a['kind'] == 'amiga':
+        if a['kind'] == 'publish':
+            self.unask(a['id'])
+            if c == 'N': self.info('Nothing was published.'); self.ready()
+            else: self.away(self.publish2, a['leaf'])
+        elif a['kind'] == 'amiga':
             self.unask(a['id'])
             if c == 'A': self.allow_runs = True
             if c == 'N': self.over(a['id'], None, 'The user said no.')
@@ -482,6 +512,73 @@ class Link:
                 else: self.send('L%s%s %s' % (l[0] if l[0] in '+-' else 'n', l[0], plain(l[1:].expandtabs(4))[:300]))
         if left <= 0: self.send('LiThere is more: only the first 300 lines are shown.')
         self.send('Ln'); self.ready()
+    # ---- publish: a copy of the project goes into its own drawer of the public repository, after a Yes
+    def away(self, f, *a):                  # git can be slow: not in the way of the rest
+        self.busy = True
+        def go():
+            try: f(*a)
+            except Exception as e: self.error(e if isinstance(e, Trouble) else 'Publishing: %s: %s' % (type(e).__name__, e)); self.ready()
+        threading.Thread(target=go, daemon=True).start()
+    def publish_what(self, name):
+        for d in ([TOP + '/' + name, TOP + '/amiga-apps/' + name] if name else [self.dir]):
+            if re.fullmatch(r'[A-Za-z0-9][\w-]*(/[A-Za-z0-9][\w-]*)?', os.path.relpath(d, TOP)) and os.path.isfile(d + '/Makefile') and not os.path.islink(d): return self.away(self.publish, d)
+        if name: self.error('There is no project called %s. /projects shows them.' % plain(name)); return self.ready()
+        ps = sorted((p for p in projects() if os.path.isfile(p + '/Makefile')), key=lambda p: max(os.path.getmtime(e.path) for e in os.scandir(p)))
+        self.info('Which project? Press Return if this is the right one, or change the name.'); self.send('F/publish ' + (os.path.basename(ps[-1]) if ps else '')); self.ready()
+    def publish(self, d, again=False):
+        leaf = os.path.basename(d); self.send('SGetting it ready...')
+        read = [f for f in sorted(os.listdir(d)) if f.lower().startswith('readme')]
+        if not read and not again:
+            self.after = d; self.info('It has no README yet, so the model writes one first.')
+            return self.message('Write %s/README.md for people who find this program on GitHub: its name as a heading, then one plain sentence that says what it does, then how to build it (make) and use it. Read the source first. At most 15 lines. Change nothing else.' % d)
+        os.makedirs(PUB, exist_ok=True); w = PUB + '/repo'
+        if not os.path.isdir(w + '/.git'): shutil.rmtree(w, ignore_errors=True); git('clone', '-q', REPO, w, d=PUB, t=120)
+        git('fetch', '-q', 'origin'); git('checkout', '-q', '-f', '-B', 'main', 'origin/main'); git('clean', '-qfdx')
+        theirs = git('rev-parse', '-q', '--verify', 'HEAD:' + leaf, bad=False)
+        try: st = json.load(open(PUB + '/published.json'))
+        except (OSError, ValueError): st = {}
+        ours = [st.get(leaf)] + ([git('rev-parse', '-q', '--verify', 'HEAD:' + leaf, d=d, bad=False)] if os.path.dirname(d) != TOP else [])
+        if theirs and theirs not in ours: self.error('GitHub already has a drawer called %s that is newer or different, so I will not write over it. Use another name, or bring the two together first.' % leaf); return self.ready()
+        shutil.rmtree(w + '/' + leaf, ignore_errors=True); built = False
+        for p, ds, fs in os.walk(d):
+            ds[:] = [x for x in ds if x != '.git' and not os.path.islink(p + '/' + x)]
+            for f in fs:
+                q = p + '/' + f
+                if os.path.islink(q) or not os.path.isfile(q): continue
+                b = open(q, 'rb').read()
+                if b[:4] == b'\0\0\x03\xf3': built = True; continue
+                t = w + '/' + leaf + '/' + os.path.relpath(q, d); os.makedirs(os.path.dirname(t), exist_ok=True); open(t, 'wb').write(b); os.chmod(t, 0o755 if b[:2] == b'#!' else 0o644)
+        text = ''
+        for l in (open(d + '/' + read[0], encoding='utf-8', errors='replace').read().split('\n') if read else []):
+            if l.strip() and not re.match(r'\s*(#|=|-|!|`|\|)', l) and l.strip().lower() != leaf.lower(): text = l.strip().replace('|', '/')[:200]; break
+        s = open(w + '/README.md', encoding='utf-8').read(); rows = re.search(r'(?m)^\| App .*\n(\|.*\n)+', s)
+        if rows and '](%s)' % leaf not in s: s = s[:rows.end()] + '| [%s](%s) | %s |\n' % (leaf, leaf, text or 'An Amiga program') + s[rows.end():]; open(w + '/README.md', 'w', encoding='utf-8').write(s)
+        git('add', '-A'); ch = [l.split('\t', 1) for l in git('-c', 'core.quotepath=off', 'diff', '--cached', '--no-renames', '--name-status').split('\n') if l]
+        if not ch: self.info('GitHub already has exactly this: ' + PUB_WEB + leaf); return self.ready()
+        self.send('LhTo GitHub, public: amiga-apps/' + leaf); bad = []; look = []
+        for k, f in ch:
+            b = open(w + '/' + f, 'rb').read() if k != 'D' else b''
+            self.send('Lt%s  %s' % (plain(f), {'A': 'new', 'D': 'taken away'}.get(k, 'changed') + ('' if k == 'D' else ', %d bytes' % len(b))))
+            if f != 'README.md': x, y = check(f, b); bad += [f + ' ' + i for i in x]; look += [f + ' ' + i for i in y]
+        if text and any(f == 'README.md' for k, f in ch): self.send('LiIn the list of programs: ' + plain(text))
+        if built: self.send('LiThe built program stays here: GitHub gets what it is made from.')
+        if len(ch) > 200: bad.append('There are more than 200 files.')
+        if bad:
+            for i in bad[:10]: self.error(i)
+            self.error('Not published. Take that out first, then try again.'); return self.ready()
+        if look:
+            self.send('LhPlease look at this first:')
+            for i in look[:12]: self.error(i)
+            if len(look) > 12: self.error('and %d more like that' % (len(look) - 12))
+        self.send('Ln'); self.send('SWaiting for your answer'); self.ask({'kind': 'publish', 'id': 'publish', 'leaf': leaf})
+    def publish2(self, leaf):
+        self.send('SSending it to GitHub...'); new = not git('rev-parse', '-q', '--verify', 'HEAD:' + leaf, bad=False)
+        git('commit', '-q', '-m', '%s: %s, made with opencode on the Amiga' % (leaf, 'new program' if new else 'changes')); git('push', '-q', 'origin', 'main', t=120)
+        try: st = json.load(open(PUB + '/published.json'))
+        except (OSError, ValueError): st = {}
+        st[leaf] = git('rev-parse', 'HEAD:' + leaf)
+        with open(PUB + '/published.json', 'w') as f: json.dump(st, f)
+        self.info('Published. It is here:', PUB_WEB + leaf); self.ready()
     def rebuild(self, files):
         root = subprocess.run(['git', '-C', self.dir, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() or self.dir; dirs = []
         for f in files:
@@ -510,9 +607,10 @@ class Link:
     def message(self, t):
         w = t.strip().split(None, 1); a = w[1] if len(w) > 1 else ''
         if w[0] == '/help':
-            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/undo          take back your last message and what it changed', '/redo          bring that back', '/diff          show what your last message changed', '/diff all      show what this whole chat changed', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
+            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/undo          take back your last message and what it changed', '/redo          bring that back', '/diff          show what your last message changed', '/diff all      show what this whole chat changed', '/publish       put this project on GitHub, after you say Yes', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
         if w[0] == '/new': return self.create(a) if a else (self.send('F/new '), self.ready())
         if w[0] in ('/undo', '/redo'): return self.undo(w[0] == '/undo')
+        if w[0] == '/publish': return self.publish_what(a.strip())
         if w[0] == '/diff': return self.diff(a.strip() == 'all')
         if w[0] == '/run' and a: self.ready(); return self.mine(a, self.dir)
         if w[0] in ('/run', '/models', '/projects', '/chats', '/sessions', '/open'): self.list({'/run': 'r', '/models': 'm', '/projects': 'p'}.get(w[0], 'o')); return self.ready()
@@ -536,6 +634,8 @@ class Link:
         elif c == 'Z': self.alive = False; os.kill(os.getpid(), signal.SIGTERM)
         elif c in 'YAN' and c: self.answer(c)
         elif c == 'X':
+            self.after = None
+            for x in [x for x in self.asks if x['kind'] == 'publish']: return self.answer('N')
             for x in list(self.asks):
                 if x['kind'] == 'amiga': self.unask(x['id']); self.over(x['id'], None, 'The user stopped it.')
             if self.busy and self.sid: api('POST', '/api/session/%s/interrupt' % self.sid)

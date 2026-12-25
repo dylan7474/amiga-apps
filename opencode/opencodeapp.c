@@ -611,7 +611,7 @@ static void key(struct IntuiMessage *m)
 static const struct { const char *label, *font; UBYTE size; } sizes[] = {
     { "Tiny", "topaz.font", 8 }, { "Small", "courier.font", 11 }, { "Medium", "courier.font", 13 },
     { "Large", "courier.font", 15 }, { "Very large", "courier.font", 18 }, { "Huge", "courier.font", 24 } };
-enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_DIFF, M_DIFFALL, M_SIZE };
+enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_DIFF, M_DIFFALL, M_PUBLISH, M_SIZE };
 static struct NewMenu nm[] = {
     { NM_TITLE, "opencode", 0, 0, 0, 0 },
     { NM_ITEM, "New chat", "N", 0, 0, (APTR)M_NEW },
@@ -629,6 +629,7 @@ static struct NewMenu nm[] = {
     { NM_ITEM, "Show all changes", 0, 0, 0, (APTR)M_DIFFALL },
     { NM_TITLE, "Project", 0, 0, 0, 0 },
     { NM_ITEM, "Run a program...", "R", 0, 0, (APTR)M_RUN },
+    { NM_ITEM, "Publish on GitHub...", 0, 0, 0, (APTR)M_PUBLISH },
     { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
     { NM_ITEM, "Projects...", "P", 0, 0, (APTR)M_PROJ },
     { NM_ITEM, "New project...", 0, 0, 0, (APTR)M_NEWPROJ },
@@ -689,6 +690,7 @@ static void domenu(UWORD code)
         case M_REDO: slash("/redo"); break;
         case M_DIFF: slash("/diff"); break;
         case M_DIFFALL: slash("/diff all"); break;
+        case M_PUBLISH: slash("/publish"); break;
         case M_NEWPROJ: closelist(); setin("/new "); break;
         case M_STOP: stopit(); break;
         case M_ABOUT: about(); break;
