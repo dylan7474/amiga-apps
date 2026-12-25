@@ -1,0 +1,22 @@
+.KEY nothing
+; Opens a Linux command line on phobos, over SSH. Goes online first if needed.
+; Another name or computer: change the ssh line, or copy this file and its icon.
+FailAt 21
+Assign >NIL: AmiTCP: EXISTS
+If WARN
+  Assign AmiTCP: "Work:DJ Apps/Internet"
+EndIf
+If NOT EXISTS T:online
+  CD AmiTCP:
+  Echo >T:quiet "yes"
+  Execute "AmiTCP:Go online"
+EndIf
+If EXISTS T:online
+  Echo "Logging in to phobos. Type exit to leave."
+  ; The kind of terminal: Linux knows this name, so nano, top and so on can draw
+  Set TERM amiga-8bit
+  AmiTCP:bin/bebbossh djones@192.168.50.2
+  If WARN
+    Ask "Press Return."
+  EndIf
+EndIf

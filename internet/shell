@@ -1,6 +1,7 @@
 Path AmiTCP:bin ADD
 Alias ssh AmiTCP:bin/bebbossh
 Alias scp AmiTCP:bin/bebboscp
+Set TERM amiga-8bit
 Prompt "online> "
 Echo "This Amiga is on the internet. Its address is 10.77.0.2"
 Echo ""

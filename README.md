@@ -62,7 +62,8 @@ the drawer changes, except that the icon `Start every time` adds or removes `Int
 - **Fetch** `http://address/file [name]`: downloads to a file. No https.
 - **Telnet** `host [port]`: Ctrl-] hangs up. AmiTCP's own telnet hangs when the other end closes.
 - **ssh / scp**: BebboSSH. Its programs ask for bsdsocket.library 4 but use nothing AmiTCP 3 lacks, so `make-drawer.sh`
-  changes that one number. Tested as far as the password prompt of a real OpenSSH server.
+  changes that one number. The `Phobos login` icon opens a Linux command line on phobos with one double-click. It sets
+  `TERM` to `amiga-8bit`, which Linux knows, so nano and top work. Another computer: change its ssh line.
 - **Drive** `server/share [Name] [write]`: a Windows (Samba) share on the Workbench, with smb2-handler. It asks for the name
   and password, and only a hash goes to the handler, in a RAM file that is deleted. Read only unless `write` is added.
   The `Phobos drive` icon does this for one folder of one share, with writing on.

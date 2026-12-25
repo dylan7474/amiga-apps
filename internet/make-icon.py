@@ -17,7 +17,8 @@ def img(p):
     return struct.pack('>hhhhhIBBI', 0, 0, W, H, 2, 1, 3, 0, 0) + d
 def text(s): b = s.encode('latin-1') + b'\0'; return struct.pack('>I', len(b)) + b
 # DELAY is how long the window stays at the end, in 1/50 s. 0 would mean: until somebody presses Ctrl-C
-types = ['WINDOW=CON:0/245/640/110/Starting/CLOSE', 'DELAY=100'] + sys.argv[2:]
+# A WINDOW=... given on the command line takes the place of the usual small one
+types = ([] if any(t.startswith('WINDOW=') for t in sys.argv[2:]) else ['WINDOW=CON:0/245/640/110/Starting/CLOSE']) + ['DELAY=100'] + sys.argv[2:]
 g = struct.pack('>IhhhhHHHIIIiIHI', 0, 0, 0, W, H + 1, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1)
 NOPOS = 0x80000000
 o = struct.pack('>HH', 0xE310, 1) + g + struct.pack('>BBIIIIIII', 4, 0, 1, 1, NOPOS, NOPOS, 0, 0, 20000)
