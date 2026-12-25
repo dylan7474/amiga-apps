@@ -1,6 +1,6 @@
 /* PortCheck: why does the USB modem not answer? Run it on THEA1200 (or in Amiberry).
    It asks the emulator which serial port it uses, and the Linux underneath what it can see.
-   It only looks: it changes no settings. The report is also saved as PortCheck.txt beside it. */
+   It changes nothing unless you say yes at the end, and then only until the Amiga is switched off. The report is also saved as PortCheck.txt beside it. */
 #include <exec/types.h>
 #include <exec/libraries.h>
 #include <dos/dos.h>
@@ -65,6 +65,25 @@ static void setting(const char *name)
     say("  "); say(name); say(" = "); say(v[0] ? v : "(nothing)"); say("\n");
 }
 
+/* Every setting goes into the report file, but not on the screen. */
+static void allSettings(void)
+{
+    static char v[512];
+    LONG i;
+    if (!file) return;
+    Write(file, "\nAll the emulator's settings\n", 29);
+    emu(EMU_CONFIG, 0xFFFFFFFF, (ULONG)"*", 0, (ULONG)v, sizeof(v));
+    for (i = 0; i < 2000; i++) {
+        v[0] = 0;
+        if (emu(EMU_CONFIG, i, (ULONG)"*", 0, (ULONG)v, sizeof(v)) != 0xFFFFFFFF) break;
+        v[sizeof(v) - 1] = 0;
+        Write(file, v, strlen(v));
+        Write(file, "\n", 1);
+    }
+    say("  (all "); { char t[6]; int k = 5; LONG n = i; t[5] = 0; do { t[--k] = '0' + n % 10; n /= 10; } while (n && k); say(t + k); }
+    say(" settings are in the saved report)\n");
+}
+
 /* Runs one question on the Linux side. END marks the last line of the answer. */
 static BOOL ask(const char *title, const char *cmd)
 {
@@ -99,9 +118,10 @@ static BOOL ask(const char *title, const char *cmd)
 }
 #define Q(s) s " 2>&1 | head -12 | cut -c1-74 | sed 's/^/  /'; echo '#END'; sleep 3"
 
-int main(void)
+int main(int argc, char **argv)
 {
-    char key;
+    static char change[128];
+    char key = 0;
     win = Open("CON:0/12/640/240/PortCheck", MODE_NEWFILE);
     if (!win) return 20;
     file = Open("PROGDIR:PortCheck.txt", MODE_NEWFILE);
@@ -111,6 +131,11 @@ int main(void)
     }
     say("1. The emulator's settings\n");
     setting("serial_port");
+    setting("serial_on_demand");
+    setting("config_description");              /* these two are in the stick's file, to compare */
+    setting("fastmem_size");
+    setting("amiberry.drawbridge_detect");
+    allSettings();
     if (ask("2. Linux version", Q("uname -srm")) ) {
         ask("3. Serial ports on USB", Q("ls -l /dev/ttyUSB* /dev/ttyACM*"));
         ask("4. USB devices (the board is 1a86 7523)",
@@ -119,6 +144,21 @@ int main(void)
         ask("6. Drivers for this board (ch341) that it has",
             Q("(find /lib/modules -name 'ch34*'; ls -d /sys/bus/usb/drivers/ch34*; zcat /proc/config.gz | grep -E 'CH341|USB_SERIAL=')"));
         ask("7. May the emulator use the port?", Q("id"));
+    }
+    /* PortCheck SET [port] does it without asking, for tests */
+    if (argc < 2) {
+        say("\nTry to switch the modem port on now? It lasts until you switch off.\nType y and Return, or just Return for no: ");
+        Read(win, &key, 1);
+        if (key != '\n') { char c = key; while (c != '\n' && Read(win, &c, 1) == 1) ; }
+    }
+    if (argc > 1 || key == 'y' || key == 'Y') {
+        strcpy(change, "serial_port ");
+        strcat(change, argc > 2 ? argv[2] : "/dev/ttyUSB0");
+        emu(EMU_CONFIG, 0xFFFFFFFF, (ULONG)change, 0, 0, 0);
+        Delay(100);
+        say("8. After asking for it\n");
+        setting("serial_port");
+        say("If it shows /dev/ttyUSB0, open Dial now and choose Check modem.\n");
     }
 end:
     if (file) { Close(file); file = 0; say("\nSaved as PortCheck.txt.\n"); }
