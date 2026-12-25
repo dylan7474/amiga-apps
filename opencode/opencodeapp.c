@@ -22,6 +22,8 @@
 #include <proto/diskfont.h>
 #include <proto/keymap.h>
 #include <proto/asl.h>
+#include <libraries/iffparse.h>
+#include <proto/iffparse.h>
 #include <clib/alib_protos.h>
 #include <sys/types.h>
 #include <sys/time.h>
@@ -34,7 +36,7 @@
 
 #define MAXLINES 3000
 #define MAXROWS  12000
-#define INMAX    2000
+#define INMAX    12000
 #define INROWS   6
 #define HIST     20
 #define MARGIN   4
@@ -44,8 +46,10 @@
 #define RUNOUT   "T:opencode.out"
 #define BOLD 2
 #define CODE 3
+#define NL 1                                    /* a new line inside what is typed; shown as a paragraph sign */
+#define IDCMP_ALWAYS (IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_RAWKEY | IDCMP_MENUPICK | IDCMP_MOUSEBUTTONS | IDCMP_IDCMPUPDATE)
 
-struct Library *SocketBase, *GadToolsBase, *DiskfontBase, *AslBase, *KeymapBase;
+struct Library *SocketBase, *GadToolsBase, *DiskfontBase, *AslBase, *KeymapBase, *IFFParseBase;
 unsigned long __stack = 32768;
 
 struct Line { UWORD len; UBYTE style; char text[1]; };
@@ -98,6 +102,14 @@ static volatile BOOL running;
 static struct Task *me;
 static LONG jobSig = -1;
 
+/* ---- what is selected with the mouse: from one letter of a line to another; the end can lie before the start ---- */
+struct Pos { LONG line, at; };
+static struct Pos sa, sb;
+static BOOL sel, drag, held;                    /* held: the page followed the text when the drag began */
+static LONG mx, my;
+static BOOL before(struct Pos *a, struct Pos *b) { return a->line < b->line || (a->line == b->line && a->at < b->at); }
+static void nosel(void) { if (sel) dText = TRUE; sel = FALSE; }
+
 /* ---- lines and rows ---- */
 static void addrow(LONG l, LONG st, LONG len, LONG ind)
 {
@@ -144,6 +156,7 @@ static void wrapall(void)
 static void dropline(void)                      /* takes the last line away */
 {
     if (!nlines) return;
+    if (sa.line >= nlines - 1 || sb.line >= nlines - 1) { nosel(); drag = FALSE; }
     nlines--; FreeVec(lines[nlines]);
     while (nrows && rows[nrows - 1].line == nlines) nrows--;
 }
@@ -155,6 +168,7 @@ static void addline(UBYTE style, const char *t, LONG len, BOOL isprov)
     prov = isprov;
     if (nlines == MAXLINES || nrows > MAXROWS - 300) {
         LONG i, k = nlines / 4;
+        nosel(); drag = FALSE;
         for (i = 0; i < k; i++) FreeVec(lines[i]);
         memmove(lines, lines + k, (nlines - k) * sizeof(lines[0])); nlines -= k;
         i = nrows; wrapall(); top -= i - nrows; if (top < 0) top = 0;
@@ -164,7 +178,7 @@ static void addline(UBYTE style, const char *t, LONG len, BOOL isprov)
     lines[nlines++] = p; wrap(nlines - 1); dText = TRUE;
 }
 
-static void clearpage(void) { prov = FALSE; while (nlines) { nlines--; FreeVec(lines[nlines]); } nrows = 0; top = 0; follow = TRUE; dText = TRUE; }
+static void clearpage(void) { sel = drag = FALSE; prov = FALSE; while (nlines) { nlines--; FreeVec(lines[nlines]); } nrows = 0; top = 0; follow = TRUE; dText = TRUE; }
 
 /* ---- drawing ---- */
 static void box(LONG x, LONG y, LONG xx, LONG yy, LONG p) { if (xx >= x && yy >= y) { SetAPen(win->RPort, pen[p]); SetDrMd(win->RPort, JAM1); RectFill(win->RPort, x, y, xx, yy); } }
@@ -179,7 +193,7 @@ static void drawrow(LONG n)
 {
     struct RastPort *rp = win->RPort;
     static char out[260];
-    LONG y = y0 + n * ch, r = top + n, used = 0, i, k, fg = P_TEXT, bg = P_BG;
+    LONG y = y0 + n * ch, r = top + n, used = 0, i, k, fg = P_TEXT, bg = P_BG, from = 0, to = 0;
     Move(rp, x0, y + base);
     if (r < nrows) {
         struct Row *q = &rows[r];
@@ -194,17 +208,22 @@ static void drawrow(LONG n)
         case '+': allbold = TRUE; break;          /* added: bold white; taken away: grey. The sign says it too */
         case '-': fg = P_DIM; break;
         }
+        if (sel) {                              /* the selected part of this line */
+            struct Pos *a = before(&sa, &sb) ? &sa : &sb, *z = a == &sa ? &sb : &sa;
+            if (q->line >= a->line && q->line <= z->line) { from = q->line == a->line ? a->at : 0; to = q->line == z->line ? z->at : 32767; }
+        }
         for (i = 0; i < q->start; i++) { if (p->text[i] == BOLD) b = !b; if (p->text[i] == CODE) c = !c; }
         SetSoftStyle(rp, 0, FSF_BOLD);
         if (q->indent) { memset(out, ' ', q->indent); SetABPenDrMd(rp, pen[fg], pen[bg], JAM2); Text(rp, out, q->indent); used = q->indent; }
         for (i = 0; i < q->len; ) {
-            for (k = 0; i < q->len && k < 250 && p->text[q->start + i] != BOLD && p->text[q->start + i] != CODE; i++) out[k++] = p->text[q->start + i];
+            BOOL on = q->start + i >= from && q->start + i < to;
+            for (k = 0; i < q->len && k < 250 && on == (q->start + i >= from && q->start + i < to) && p->text[q->start + i] != BOLD && p->text[q->start + i] != CODE; i++) out[k++] = p->text[q->start + i];
             if (k) {
                 SetSoftStyle(rp, b || allbold ? FSF_BOLD : 0, FSF_BOLD);
-                SetABPenDrMd(rp, pen[c ? P_CODE : fg], pen[c ? P_CODEBG : bg], JAM2);
+                SetABPenDrMd(rp, pen[on ? P_BG : c ? P_CODE : fg], pen[on ? P_TEXT : c ? P_CODEBG : bg], JAM2);
                 Text(rp, out, k); used += k;
             }
-            if (i < q->len) { if (p->text[q->start + i] == BOLD) b = !b; else if (p->text[q->start + i] == CODE) c = !c; else continue; i++; }
+            if (i < q->len) { if (p->text[q->start + i] == BOLD) b = !b; else if (p->text[q->start + i] == CODE) c = !c; else continue; i++; }     /* a mark, or the edge of the selection */
         }
         SetSoftStyle(rp, 0, FSF_BOLD);
     }
@@ -285,13 +304,13 @@ static void drawin(void)                        /* "> " and then the text, cut a
     if (first < 0) first = 0;
     for (i = 0; i < inRows; i++) {
         LONG a = (first + i) * cols - 2, n = 0;
-        for (k = 0; k < cols && k < 256; k++, a++) row[n++] = a == -2 ? '>' : a < 0 || a >= inLen ? ' ' : in[a];
+        for (k = 0; k < cols && k < 256; k++, a++) row[n++] = a == -2 ? '>' : a < 0 || a >= inLen ? ' ' : in[a] == NL ? (char)0xB6 : in[a];
         put(x0, inY + i * ch, row, n, P_TEXT, P_BG);
         box(x0 + n * cw, inY + i * ch, x1, inY + (i + 1) * ch - 1, P_BG);
         box(x0, inY + (i + 1) * ch - 1, x1, inY + (i + 1) * ch - 1, P_BG);
     }
     k = cur + 2 - first * cols;
-    put(x0 + k % cols * cw, inY + k / cols * ch, cur < inLen ? &in[cur] : " ", 1, P_BG, P_HEAD);
+    put(x0 + k % cols * cw, inY + k / cols * ch, cur >= inLen ? " " : in[cur] == NL ? "\xB6" : &in[cur], 1, P_BG, P_HEAD);
 }
 
 static void sendline(char c, const char *t, LONG n)
@@ -550,6 +569,142 @@ static void insert(const char *t, LONG n)
     memmove(in + cur + n, in + cur, inLen - cur); memcpy(in + cur, t, n); inLen += n; cur += n; in[inLen] = 0; dIn = TRUE;
 }
 
+/* ---- copy and paste: the Amiga's own clipboard, so it works with other programs ---- */
+static void note(const char *t) { sprintf(status, "%.100s", t); dBar = TRUE; }
+
+static BOOL toclip(const char *t, LONG n)
+{
+    struct IFFHandle *f; BOOL ok = FALSE;
+    if (!IFFParseBase || !(f = AllocIFF())) return FALSE;
+    if ((f->iff_Stream = (ULONG)OpenClipboard(PRIMARY_CLIP))) {
+        InitIFFasClip(f);
+        if (!OpenIFF(f, IFFF_WRITE)) {
+            ok = !PushChunk(f, MAKE_ID('F','T','X','T'), ID_FORM, IFFSIZE_UNKNOWN) && !PushChunk(f, 0, MAKE_ID('C','H','R','S'), IFFSIZE_UNKNOWN)
+                && WriteChunkBytes(f, (APTR)t, n) == n && !PopChunk(f) && !PopChunk(f);
+            CloseIFF(f);
+        }
+        CloseClipboard((struct ClipboardHandle *)f->iff_Stream);
+    }
+    FreeIFF(f); return ok;
+}
+
+static void copylines(struct Pos a, struct Pos z, const char *only)      /* only: these styles, or NULL for all */
+{
+    LONG l, i, n = 0, size = 1, count = 0; char *t, m[60];
+    for (l = a.line; l <= z.line && l < nlines; l++) size += lines[l]->len + 1;
+    if (!(t = AllocVec(size, MEMF_ANY))) { note("There is not enough memory to copy that"); return; }
+    for (l = a.line; l <= z.line && l < nlines; l++) {
+        struct Line *p = lines[l]; LONG end = l == z.line && z.at < p->len ? z.at : p->len;
+        if (only && !strchr(only, p->style)) continue;
+        if (count++) t[n++] = '\n';
+        for (i = l == a.line ? a.at : 0; i < end; i++) if (p->text[i] != BOLD && p->text[i] != CODE) t[n++] = p->text[i];
+    }
+    if (only) while (n && t[n - 1] == '\n') { n--; count--; }
+    if (count > 1) t[n++] = '\n';
+    if (!n) note("There is nothing to copy there");
+    else if (!toclip(t, n)) note("The clipboard could not be used");
+    else { if (count > 1) sprintf(m, "Copied %d lines", (int)count); else sprintf(m, "Copied %d letters", (int)n); note(m); }
+    FreeVec(t);
+}
+
+static void copy(void)                          /* the selection, or else what is being typed */
+{
+    if (sel) { if (before(&sa, &sb)) copylines(sa, sb, NULL); else copylines(sb, sa, NULL); return; }
+    if (inLen) {
+        LONG i; char *t = AllocVec(inLen, MEMF_ANY);
+        if (!t) return;
+        for (i = 0; i < inLen; i++) t[i] = in[i] == NL ? '\n' : in[i];
+        note(toclip(t, inLen) ? "Copied what you typed" : "The clipboard could not be used"); FreeVec(t); return;
+    }
+    note("First drag over some text with the mouse");
+}
+
+static void copylast(BOOL code)                 /* the last answer, or the last block of code */
+{
+    struct Pos a = { 0, 0 }, z = { nlines - 1, 32767 };
+    if (code) {
+        while (z.line >= 0 && lines[z.line]->style != 'c') z.line--;
+        for (a.line = z.line; a.line > 0 && lines[a.line - 1]->style == 'c';) a.line--;
+    } else {
+        for (a.line = nlines - 1; a.line >= 0 && lines[a.line]->style != 'u';) a.line--;
+        a.line++; while (a.line < nlines && (!lines[a.line]->len || !strchr("nhc", lines[a.line]->style))) a.line++;
+    }
+    if (z.line < 0 || a.line > z.line) { note(code ? "There is no code on this page" : "There is no answer yet"); return; }
+    copylines(a, z, code ? "c" : "nhc");
+}
+
+static void paste(void)
+{
+    struct IFFHandle *f; struct ContextNode *cn; static char b[512]; LONG n, i, k, was = inLen; BOOL full = FALSE;
+    if (list) closelist();
+    if (!IFFParseBase || !(f = AllocIFF())) { note("The clipboard could not be used"); return; }
+    if ((f->iff_Stream = (ULONG)OpenClipboard(PRIMARY_CLIP))) {
+        InitIFFasClip(f);
+        if (!OpenIFF(f, IFFF_READ)) {
+            if (!StopChunk(f, MAKE_ID('F','T','X','T'), MAKE_ID('C','H','R','S')))
+                while (!full && !ParseIFF(f, IFFPARSE_SCAN))
+                    if ((cn = CurrentChunk(f)) && cn->cn_ID == MAKE_ID('C','H','R','S'))
+                        while (!full && (n = ReadChunkBytes(f, b, sizeof(b))) > 0) {
+                            static char o[2048];
+                            for (i = k = 0; i < n; i++) {
+                                UBYTE h = b[i];
+                                if (h == '\n') o[k++] = NL; else if (h == 9) { memcpy(o + k, "    ", 4); k += 4; } else if ((h >= 32 && h < 127) || h >= 160) o[k++] = h;
+                            }
+                            if (inLen + k > INMAX) { k = INMAX - inLen; full = TRUE; }
+                            insert(o, k);
+                        }
+            CloseIFF(f);
+        }
+        CloseClipboard((struct ClipboardHandle *)f->iff_Stream);
+    }
+    FreeIFF(f);
+    if (inLen > was && cur == inLen) while (cur > was && in[cur - 1] == NL) { inLen--; cur--; in[inLen] = 0; }      /* no empty lines at the end */
+    if (full) note("That was too long: only the first part was pasted"); else if (inLen == was) note("There is no text in the clipboard");
+}
+
+/* ---- the mouse in the text ---- */
+static struct Pos where(LONG x, LONG y)         /* the letter under the mouse */
+{
+    struct Pos p = { 0, 0 }; LONG r = top + (y - y0) / ch, col = (x - x0 + cw / 2) / cw, i; struct Row *q; struct Line *l;
+    if (y < y0) r = top;
+    if (r >= top + vis) r = top + vis - 1;
+    if (r >= nrows) { r = nrows - 1; col = 9999; }
+    if (r < 0) return p;
+    q = &rows[r]; l = lines[q->line]; p.line = q->line; col -= q->indent;
+    for (i = 0; i < q->len; i++) { if (l->text[q->start + i] == BOLD || l->text[q->start + i] == CODE) continue; if (col-- <= 0) break; }
+    p.at = q->start + i; return p;
+}
+
+static void dragto(void)
+{
+    struct Pos p = where(mx, my);
+    if (p.line == sb.line && p.at == sb.at) return;
+    sb = p; sel = sa.line != sb.line || sa.at != sb.at; dText = TRUE;
+}
+
+static void dragend(void) { if (!drag) return; drag = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS); if (held) follow = TRUE; if (sel) note("Right Amiga and C copies this"); }
+
+static void press(LONG x, LONG y, BOOL sh, ULONG sec, ULONG mic)
+{
+    static ULONG s0, m0; static struct Pos last; struct Pos p; struct Line *l;
+    if (!nrows) return;
+    mx = x; my = y; p = where(x, y);
+    if (sh && sel) { sb = p; dText = TRUE; }
+    else {
+        BOOL twice = p.line == last.line && p.at - last.at < 2 && last.at - p.at < 2 && DoubleClick(s0, m0, sec, mic);
+        nosel(); sa = sb = p; last = p; s0 = sec; m0 = mic; l = lines[p.line];
+        if (twice) {                            /* a double click takes the word */
+            #define PART(h) ((UBYTE)(h) > 32 && !strchr("\"'()[]{},;", h))
+            LONG at = p.at; if (at && (at >= l->len || !PART(l->text[at]))) at--;
+            for (sa.at = at; sa.at > 0 && PART(l->text[sa.at - 1]);) sa.at--;
+            for (sb.at = at; sb.at < l->len && PART(l->text[sb.at]);) sb.at++;
+            sel = sb.at > sa.at; dText = TRUE; if (sel) note("Right Amiga and C copies this");
+            return;
+        }
+    }
+    drag = TRUE; held = follow; follow = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS | IDCMP_MOUSEMOVE | IDCMP_INTUITICKS);
+}
+
 static void rub(LONG at) { if (at < 0 || at >= inLen) return; memmove(in + at, in + at + 1, inLen - at); inLen--; cur = at; dIn = TRUE; }
 
 static void bigger(LONG way);
@@ -590,8 +745,8 @@ static void key(struct IntuiMessage *m)
     switch (c) {
     case 0x41: if (sh) { memmove(in, in + cur, inLen - cur + 1); inLen -= cur; cur = 0; dIn = TRUE; } else rub(cur - 1); return;
     case 0x46: rub(cur); return;
-    case 0x43: case 0x44: enter(); return;
-    case 0x45: stopit(); return;
+    case 0x43: case 0x44: if (sh) insert("\001", 1); else enter(); return;      /* with Shift: a new line */
+    case 0x45: if (sel && !busy) nosel(); else stopit(); return;
     case 0x4F: cur = sh ? 0 : cur ? cur - 1 : 0; dIn = TRUE; return;
     case 0x4E: cur = sh ? inLen : cur < inLen ? cur + 1 : cur; dIn = TRUE; return;
     case 0x4C: if (sh) scroll(top - vis + 1); else if (hpos > 0) setin(hist[--hpos]); return;
@@ -611,7 +766,7 @@ static void key(struct IntuiMessage *m)
 static const struct { const char *label, *font; UBYTE size; } sizes[] = {
     { "Tiny", "topaz.font", 8 }, { "Small", "courier.font", 11 }, { "Medium", "courier.font", 13 },
     { "Large", "courier.font", 15 }, { "Very large", "courier.font", 18 }, { "Huge", "courier.font", 24 } };
-enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_DIFF, M_DIFFALL, M_PUBLISH, M_SIZE };
+enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_DIFF, M_DIFFALL, M_PUBLISH, M_CUT, M_COPY, M_PASTE, M_ANSWER, M_CODE, M_SIZE };
 static struct NewMenu nm[] = {
     { NM_TITLE, "opencode", 0, 0, 0, 0 },
     { NM_ITEM, "New chat", "N", 0, 0, (APTR)M_NEW },
@@ -621,6 +776,13 @@ static struct NewMenu nm[] = {
     { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
     { NM_ITEM, "About...", 0, 0, 0, (APTR)M_ABOUT },
     { NM_ITEM, "Quit", "Q", 0, 0, (APTR)M_QUIT },
+    { NM_TITLE, "Edit", 0, 0, 0, 0 },
+    { NM_ITEM, "Cut what you typed", "X", 0, 0, (APTR)M_CUT },
+    { NM_ITEM, "Copy", "C", 0, 0, (APTR)M_COPY },
+    { NM_ITEM, "Paste", "V", 0, 0, (APTR)M_PASTE },
+    { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
+    { NM_ITEM, "Copy the last answer", "A", 0, 0, (APTR)M_ANSWER },
+    { NM_ITEM, "Copy the last code", "K", 0, 0, (APTR)M_CODE },
     { NM_TITLE, "Change", 0, 0, 0, 0 },
     { NM_ITEM, "Undo", "Z", 0, 0, (APTR)M_UNDO },
     { NM_ITEM, "Redo", "Y", 0, 0, (APTR)M_REDO },
@@ -660,7 +822,7 @@ static void about(void)
 {
     static struct EasyStruct e = { sizeof(e), 0, (STRPTR)"About Opencode", (STRPTR)"Opencode for the Amiga, version 1.0\n\n"
         "opencode works in a container; this window shows it.\n\nReturn sends, Esc stops the model\nUp and Down: what you typed before\n"
-        "Shift with Up and Down: a page back or on\nY, A or N answers a question: yes, always, no\n/help shows the commands", (STRPTR)"OK" };
+        "Shift with Up and Down: a page back or on\nY, A or N answers a question: yes, always, no\nDrag over text and press right Amiga C to copy, V to paste\nShift and Return starts a new line\n/help shows the commands", (STRPTR)"OK" };
     EasyRequestArgs(win, &e, NULL, NULL);
 }
 
@@ -691,6 +853,11 @@ static void domenu(UWORD code)
         case M_DIFF: slash("/diff"); break;
         case M_DIFFALL: slash("/diff all"); break;
         case M_PUBLISH: slash("/publish"); break;
+        case M_CUT: if (inLen) { nosel(); copy(); setin(""); } break;
+        case M_COPY: copy(); break;
+        case M_PASTE: paste(); break;
+        case M_ANSWER: copylast(FALSE); break;
+        case M_CODE: copylast(TRUE); break;
         case M_NEWPROJ: closelist(); setin("/new "); break;
         case M_STOP: stopit(); break;
         case M_ABOUT: about(); break;
@@ -708,7 +875,7 @@ static void events(void)
 {
     struct IntuiMessage *m;
     while ((m = GT_GetIMsg(win->UserPort))) {
-        ULONG cl = m->Class, sec = m->Seconds, mic = m->Micros; UWORD code = m->Code; LONG x = m->MouseX, y = m->MouseY, i; ULONG t;
+        ULONG cl = m->Class, sec = m->Seconds, mic = m->Micros; UWORD code = m->Code, qual = m->Qualifier; LONG x = m->MouseX, y = m->MouseY, i; ULONG t;
         if (cl == IDCMP_RAWKEY) key(m);
         GT_ReplyIMsg(m);
         switch (cl) {
@@ -716,8 +883,14 @@ static void events(void)
         case IDCMP_NEWSIZE: layout(FALSE); break;
         case IDCMP_MENUPICK: domenu(code); break;
         case IDCMP_IDCMPUPDATE: GetAttr(PGA_Top, prop, &t); if ((LONG)t != (list ? ltop : top)) scroll(t); break;
+        case IDCMP_MOUSEMOVE: if (drag) { mx = x; my = y; dragto(); } break;
+        case IDCMP_INTUITICKS:                  /* held above or below the text: the page moves */
+            if (drag && (my < y0 || my >= y0 + vis * ch)) { LONG was = top; scroll(top + (my < y0 ? -2 : 2)); follow = FALSE; if (top != was) { if (my < y0) held = FALSE; dragto(); } }
+            break;
         case IDCMP_MOUSEBUTTONS:
+            if (code == SELECTUP && drag) { mx = x; my = y; dragto(); dragend(); }
             if (code != SELECTDOWN) break;
+            if (!list && x >= x0 - MARGIN && x <= x1 && y >= y0 && y < y0 + vis * ch) { press(x, y, qual & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT), sec, mic); break; }
             if (list) {                         /* a second click on the same line chooses it */
                 i = ltop + (y - y0) / ch;
                 if (y < y0 || y >= y0 + vis * ch || i >= nshown || x < x0 || x > x1) break;
@@ -750,6 +923,7 @@ int main(int argc, char **argv)
     if (!(SocketBase = OpenLibrary("bsdsocket.library", 0))) { say("The Amiga is not online.\nOpen the Opencode icon, or Go online first."); return 20; }
     GadToolsBase = OpenLibrary("gadtools.library", 39); DiskfontBase = OpenLibrary("diskfont.library", 36);
     AslBase = OpenLibrary("asl.library", 38); KeymapBase = OpenLibrary("keymap.library", 36);
+    IFFParseBase = OpenLibrary("iffparse.library", 36);
     if (!GadToolsBase || !DiskfontBase || !KeymapBase) { say("Opencode needs Workbench 3.0 or newer."); goto end; }
     if (!(tp = CreateMsgPort()) || !(tr = (struct timerequest *)CreateIORequest(tp, sizeof(*tr))) || OpenDevice("timer.device", UNIT_VBLANK, (struct IORequest *)tr, 0)) goto end;
     timer = TRUE;
@@ -772,7 +946,7 @@ int main(int argc, char **argv)
     win = OpenWindowTags(NULL, WA_Title, title, WA_ScreenTitle, "Opencode for the Amiga", WA_Left, wx, WA_Top, wy, WA_Width, ww, WA_Height, wh,
         WA_MinWidth, 240, WA_MinHeight, 120, WA_MaxWidth, ~0, WA_MaxHeight, ~0, WA_PubScreen, scr, WA_AutoAdjust, TRUE, WA_Gadgets, prop,
         WA_CloseGadget, TRUE, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_SizeGadget, TRUE, WA_SizeBRight, TRUE, WA_SmartRefresh, TRUE, WA_NoCareRefresh, TRUE,
-        WA_Activate, FALSE, WA_NewLookMenus, TRUE, WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_NEWSIZE | IDCMP_RAWKEY | IDCMP_MENUPICK | IDCMP_MOUSEBUTTONS | IDCMP_IDCMPUPDATE, TAG_DONE);
+        WA_Activate, FALSE, WA_NewLookMenus, TRUE, WA_ReportMouse, TRUE, WA_IDCMP, IDCMP_ALWAYS, TAG_DONE);
     if (!win) goto end;
     SetMenuStrip(win, menu); WindowToBack(win);         /* the password goes into the login window first */
     addline('h', "opencode", 8, FALSE); addline('i', "Waiting for the login. Type your password in the other window.", 61, FALSE);
@@ -811,6 +985,7 @@ end:
     if (scr) UnlockPubScreen(NULL, scr);
     if (font) CloseFont(font);
     clearpage();
+    if (IFFParseBase) CloseLibrary(IFFParseBase);
     if (KeymapBase) CloseLibrary(KeymapBase);
     if (AslBase) CloseLibrary(AslBase);
     if (DiskfontBase) CloseLibrary(DiskfontBase);
