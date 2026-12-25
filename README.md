@@ -10,6 +10,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
 | [claude](claude) | Claude in a real Amiga window: wraps to any window and font size, scrolls back, Yes / Always / No buttons, list of old conversations. Claude runs on phobos (`claude-link`), reached through an SSH login |
+| [opencode](opencode) | A terminal window for [opencode](https://github.com/anomalyco/opencode), which writes and builds Amiga programs on a Linux server: chats, models, projects, and running the result on the Amiga so that opencode sees what it printed |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
@@ -19,7 +20,7 @@ For the internet, browser and Claude programs you also need a Raspberry Pi Pico 
 [zorrozero](https://github.com/dylan7474/zorrozero).
 
 **Change these to your own:** "phobos" is our home server, at `192.168.50.2`, with the login name `djones`. Both are in
-`internet/Phobos login` and `claude/Claude`, and the address and share are in `internet/Phobos drive`. "DJ Apps" is our drawer on the
+`internet/Phobos login`, `claude/Claude` and `opencode/Opencode` (its container is in `opencode/opencode-amiga`), and the address and share are in `internet/Phobos drive`. "DJ Apps" is our drawer on the
 Work disk: it is in the same scripts, in `internet/startup`, and in `DRAWER` for `tools/to-stick.sh`.
 
 ![Galaxian](docs/galaxian.png)

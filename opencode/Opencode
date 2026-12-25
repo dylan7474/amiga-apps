@@ -1,0 +1,24 @@
+.KEY nothing
+; Opens Opencode: goes online if needed, starts the program OpencodeApp, and logs in to phobos,
+; which passes it on to the container (bin/opencode-amiga there). This window stays open while it is used.
+; Another server: change the login and the address in the bebbossh line.
+FailAt 21
+Stack 32768
+Assign OPENCODE: ""
+Assign >NIL: AmiTCP: EXISTS
+If WARN
+  Assign AmiTCP: "Work:DJ Apps/Internet"
+EndIf
+If NOT EXISTS T:online
+  CD AmiTCP:
+  Echo >T:quiet "yes"
+  Execute "AmiTCP:Go online"
+EndIf
+If EXISTS T:online
+  Run >NIL: OPENCODE:OpencodeApp
+  Echo "Logging in to phobos for Opencode."
+  AmiTCP:bin/bebbossh -L 127.0.0.1:7476:127.0.0.1:7476 djones@192.168.50.2 bin/opencode-amiga
+  If WARN
+    Ask "The login ended. Press Return."
+  EndIf
+EndIf

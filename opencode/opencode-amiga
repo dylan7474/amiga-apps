@@ -1,0 +1,4 @@
+#!/bin/bash
+# Runs on phobos inside the Amiga's login: passes the tunnel on to the container where opencode lives.
+P=7476; pkill -u "$(id -u)" -f "^ssh -tt .*127.0.0.1:$P:" 2>/dev/null && sleep .5     # one left over from a login that dropped
+exec ssh -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o LogLevel=ERROR -L 127.0.0.1:$P:127.0.0.1:$P dev@192.168.50.226 opencode-link

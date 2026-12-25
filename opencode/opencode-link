@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""opencode-link: the container's side of the Amiga program "Opencode".
+
+It runs inside an SSH login from the Amiga, and stops when that login ends. It listens on 127.0.0.1 only, so it is
+reached through the SSH tunnel. It talks to `opencode serve` on this machine, where the chats live: they go on when
+the Amiga goes away. One line each way, Latin-1, first character = what it is.
+  to the Amiga:   L<style><text> a finished line     P<style><text> the line being written (replaces itself)
+                  S<text> status   R ready for a message   Q<text> may I? (answer Y, A or N)   K question gone
+                  B clear the page   T<text> window title   V<text> right side of the bar: model, project, money
+                  I<number> <text> one of a list   E<kind> end of that list   F<text> put this in the input line
+                  J<number>\\x01<directory>\\x01<command> run this AmigaDOS command
+      styles:     n normal  h heading  c code or table  u you  t tool  i information  e error
+      in text:    \\x02 bold on/off   \\x03 code on/off
+  from the Amiga: M<text> message (\\x01 = new line)   Y yes   A yes, always in this chat   N no   X stop
+                  G<kind> list   O<kind><number> choose     kinds: o chats  m models  p projects  r programs to run
+                  W new chat   C<number> letters across the window   Z the Amiga program ended
+                  r<text> a line the command printed   q<number> it ended with this return code
+The command `amiga` (same file, other name) lets opencode run something on the Amiga, after a Yes there.
+"""
+import base64, json, os, re, shutil, signal, socket, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+HOME = os.path.expanduser('~'); PORT = int(os.environ.get('OPENCODE_LINK_PORT', 7476)); API = os.environ.get('OPENCODE_LINK_API', 'http://127.0.0.1:4096')
+TOP = os.environ.get('OPENCODE_LINK_TOP', '/projects'); AMIGA_TOP = os.environ.get('OPENCODE_LINK_AMIGA', 'Phobos:Projects')
+STATE = HOME + '/.local/state/opencode-link.json'; SOCK = os.environ.get('OPENCODE_LINK_SOCK', HOME + '/.local/state/amiga.sock')
+FREE = 'openrouter/nvidia/nemotron-3.5-super-vl:free'
+MAP = {ord(a): b for a, b in {
+    '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2013': '-', '\u2014': '-', '\u2026': '...', '\u2022': '*',
+    '\u2192': '->', '\u2190': '<-', '\u2191': '^', '\u2193': 'v', '\u21d2': '=>', '\u2713': 'yes', '\u2714': 'yes', '\u2705': 'yes',
+    '\u2717': 'no', '\u2718': 'no', '\u274c': 'no', '\u2264': '<=', '\u2265': '>=', '\u2260': '!=', '\u2248': '~', '\u2212': '-',
+    '\u20ac': 'EUR', '\u2122': '(TM)', '\u2502': '|', '\u2500': '-', '\u2501': '-', '\u2503': '|', '\u2550': '=', '\u2551': '|',
+    '\u00a0': ' ', '\u202f': ' ', '\u2009': ' ', '\ufe0f': '', '\u200b': '', '\u26a0': '(!)', '\u2588': '#', '\t': '    '}.items()}
+for c in range(0x250c, 0x254c): MAP.setdefault(c, '+')
+
+def plain(s):
+    s = s.translate(MAP); out = []
+    for ch in s:
+        if ord(ch) < 32 and ch not in '\x02\x03' or 127 <= ord(ch) < 160: continue
+        if ord(ch) < 256: out.append(ch)
+        else: out.append(unicodedata.normalize('NFKD', ch).encode('latin-1', 'ignore').decode('latin-1'))
+    return ''.join(out)
+
+def inline(s):          # bold, code and links inside a line
+    parts = re.split(r'(`+[^`]+`+)', s)
+    for i, p in enumerate(parts):
+        if i % 2: parts[i] = '\x03' + p.strip('`') + '\x03'; continue
+        p = re.sub(r'\[([^\]]+)\]\(([^)\s]+)\)', lambda m: m[1] if m[1] == m[2] else m[1] + ' (' + m[2] + ')', p)
+        p = re.sub(r'\*\*(.+?)\*\*', '\x02\\1\x02', p)
+        parts[i] = re.sub(r'(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])', r'\1', p)
+    return ''.join(parts)
+
+class Markdown:
+    """Turns the model's text into lines, as it arrives."""
+    def __init__(self, send, width): self.send, self.width, self.buf, self.code, self.table, self.t = send, width, '', False, [], 0
+    def feed(self, text):
+        self.buf += text
+        while '\n' in self.buf:
+            line, self.buf = self.buf.split('\n', 1); self.line(line)
+        if self.buf and time.time() - self.t > .4 and not re.match(r'\s*[|`]', self.buf):
+            self.t = time.time(); st, tx = self.style(self.buf)
+            if tx.count('\x02') % 2 == 0: self.send('P' + st + plain(tx))
+    def end(self):
+        if self.buf: self.line(self.buf); self.buf = ''
+        self.flush(); self.code = False
+    def style(self, s):
+        if self.code: return 'c', s
+        m = re.match(r'#{1,6}\s+(.*)', s)
+        if m: return 'h', m[1].replace('**', '').replace('`', '')
+        if re.match(r'\s*([-*_])(\s*\1){2,}\s*$', s): return 'n', '-' * min(40, self.width())
+        s = re.sub(r'^(\s*)[-*+]\s+(\[[ xX]\]\s+)?', lambda m: m[1] + '* ' + (m[2] or ''), s)
+        return 'n', inline(s)
+    def line(self, s):
+        if re.match(r'\s*```', s): self.flush(); self.code = not self.code; return
+        if not self.code and re.match(r'\s*\|.*\|\s*$', s): self.table.append(s.strip()); return
+        self.flush(); st, tx = self.style(s.rstrip()); self.send('L' + st + plain(tx))
+    def flush(self):
+        if not self.table: return
+        rows = [[plain(re.sub(r'\*\*|`', '', c.strip())) for c in re.split(r'(?<!\\)\|', r[1:-1])] for r in self.table]; self.table = []
+        rows = [r for r in rows if not all(re.fullmatch(r':?-+:?', c or '-') for c in r)] or [['']]
+        n = max(map(len, rows)); rows = [r + [''] * (n - len(r)) for r in rows]
+        w = [max(len(r[i]) for r in rows) for i in range(n)]; room = max(self.width() - 3 * (n - 1), 4 * n)
+        while sum(w) > room: w[w.index(max(w))] -= 1
+        for k, r in enumerate(rows):
+            cells = []
+            for i, c in enumerate(r):       # words wrap inside their own column
+                lines, cur = [], ''
+                for word in c.split(' '):
+                    while len(word) > w[i]:
+                        if cur: lines.append(cur); cur = ''
+                        lines.append(word[:w[i]]); word = word[w[i]:]
+                    if cur and len(cur) + 1 + len(word) > w[i]: lines.append(cur); cur = word
+                    else: cur = cur + ' ' + word if cur else word
+                cells.append(lines + [cur] if cur or not lines else lines)
+            for j in range(max(map(len, cells))):
+                self.send('Lc' + ' | '.join((c[j] if j < len(c) else '').ljust(w[i]) for i, c in enumerate(cells)).rstrip())
+            if k == 0 and len(rows) > 1: self.send('Lc' + '-+-'.join('-' * x for x in w))
+
+def password():
+    try: return re.search(r'^OPENCODE_SERVER_PASSWORD=(.+)$', open(HOME + '/.config/opencode/server.env').read(), re.M)[1].strip()
+    except (OSError, TypeError): return ''
+AUTH = {'Authorization': 'Basic ' + base64.b64encode(('opencode:' + password()).encode()).decode(), 'Content-Type': 'application/json'}
+
+class Trouble(Exception): pass
+def api(method, path, body=None, timeout=40):
+    r = urllib.request.Request(API + path, method=method, data=None if body is None else json.dumps(body).encode(), headers=AUTH)
+    try:
+        with urllib.request.urlopen(r, timeout=timeout) as a: return json.loads(a.read() or b'null')
+    except urllib.error.HTTPError as e:
+        t = e.read()[:2000].decode('utf-8', 'replace')
+        try: t = json.loads(t).get('message') or t
+        except (ValueError, AttributeError): pass
+        raise Trouble(str(t)[:300])
+    except (OSError, ValueError) as e: raise Trouble('opencode does not answer (%s)' % e)
+quoted = lambda s: urllib.parse.quote(s, safe='')
+place = lambda d: '?location%5Bdirectory%5D=' + quoted(d)
+
+def short(d): return os.path.relpath(d, TOP) if d != TOP and d.startswith(TOP + '/') else 'all projects'
+def amiga_dir(d):
+    d = os.path.realpath(d)
+    return AMIGA_TOP if d == TOP else AMIGA_TOP + '/' + os.path.relpath(d, TOP) if d.startswith(TOP + '/') else None
+
+def tool_text(name, i):
+    if not isinstance(i, dict): i = {}
+    v = i.get('command') or i.get('filePath') or i.get('path') or i.get('pattern') or i.get('url') or i.get('query') or i.get('description') or i.get('name') or ''
+    v = str(v).split('\n')[0].replace(TOP + '/', '')
+    return plain((('$ ' if name in ('shell', 'bash') else name + ' ') + v)[:200])
+
+def out_text(d): return '\n'.join(c.get('text', '') for c in d.get('content') or [] if c.get('type') == 'text')
+
+def projects():
+    out = [TOP]
+    for a in sorted(os.scandir(TOP), key=lambda e: e.name.lower()):
+        if not a.is_dir() or a.name.startswith('.'): continue
+        out.append(a.path)
+        out += [b.path for b in sorted(os.scandir(a.path), key=lambda e: e.name.lower()) if b.is_dir() and os.path.exists(b.path + '/Makefile')]
+    return out
+
+def icons():                                # Workbench shows only what has an icon
+    pat = HOME + '/.config/drawer.info'
+    if not os.path.exists(pat): return
+    for d in projects()[1:]:
+        try:
+            if not os.path.exists(d + '.info'): shutil.copyfile(pat, d + '.info'); os.chmod(d + '.info', 0o664)
+        except OSError: pass
+
+def programs(top):                          # Amiga programs start with 000003F3
+    out = []
+    for d, ds, fs in os.walk(top):
+        ds[:] = [x for x in ds if not x.startswith('.')]
+        for f in fs:
+            p = os.path.join(d, f)
+            try:
+                with open(p, 'rb') as h:
+                    if h.read(4) == b'\0\0\3\xf3' and not f.endswith('.o'): out.append((os.path.getmtime(p), p))
+            except OSError: pass
+    return [p for _, p in sorted(out, reverse=True)[:60]]
+
+class Link:
+    def __init__(self, sock):
+        self.s, self.cols, self.lock, self.asks, self.busy, self.sid = sock, 80, threading.RLock(), [], False, None
+        self.md = Markdown(self.send, lambda: self.cols); self.alive = True; self.lists = {}; self.cost = 0; self.title = ''
+        self.tools, self.runs, self.run_no, self.allow_runs, self.note, self.spoke = {}, {}, 0, False, '', False
+        try: st = json.load(open(STATE))
+        except (OSError, ValueError): st = {}
+        self.model = st.get('model') or FREE; self.dir = st.get('dir') if os.path.isdir(st.get('dir') or '') else TOP; self.last = st.get('sid'), st.get('t', 0)
+        self.names = {}
+    # ---- to the Amiga
+    def send(self, line):
+        with self.lock:
+            try: self.s.sendall(line.replace('\n', ' ').encode('latin-1', 'replace') + b'\n')
+            except OSError: pass
+    def ready(self): self.busy = False; self.send('R')
+    def error(self, t):
+        for l in plain_lines(str(t))[:6]: self.send('Le' + l[:600])
+    def info(self, *a):
+        for l in a: self.send('Li' + l)
+        self.send('Ln')
+    def say(self, t):
+        for l in t.split('\n')[:30]: self.send('Lu> ' + plain(l))
+        self.send('Ln')
+    def bar(self):
+        n = self.names.get(self.model) or self.model.split('/')[-1]
+        self.send('V' + plain('%s%s  %s' % (n, '' if not self.cost else '  $%.3f' % self.cost, short(self.dir))))
+    def save(self):
+        try:
+            os.makedirs(os.path.dirname(STATE), exist_ok=True)
+            with open(STATE + '.new', 'w') as f: json.dump({'model': self.model, 'dir': self.dir, 'sid': self.sid, 't': time.time()}, f)
+            os.replace(STATE + '.new', STATE)
+        except OSError: pass
+    def ref(self): p, i = self.model.split('/', 1); return {'id': i, 'providerID': p}
+    # ---- what opencode does
+    def listen(self):
+        while self.alive:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(API + '/api/event', headers=AUTH), timeout=90) as r:
+                    if self.busy: self.catch_up()
+                    for l in r:
+                        if not self.alive: return
+                        if l.startswith(b'data:'):
+                            try: e = json.loads(l[5:])
+                            except ValueError: continue
+                            with self.lock: self.event(e.get('type', ''), e.get('data') or {})
+            except (OSError, urllib.error.URLError): pass
+            time.sleep(1)
+    def catch_up(self):                     # the line to opencode broke for a moment
+        try:
+            if self.sid not in (api('GET', '/api/session/active').get('data') or {}): self.show(self.sid)
+        except Trouble as e: self.error(e); self.ready()
+    def event(self, t, d):
+        if d.get('sessionID') != self.sid or not self.sid: return
+        if t == 'session.execution.started': self.busy = True; self.send('SWaiting for the model...')
+        elif t == 'session.reasoning.started': self.send('SThinking...')
+        elif t == 'session.text.started': self.md.end(); self.send('SWriting...')
+        elif t == 'session.text.delta': self.spoke = True; self.md.feed(d.get('delta', ''))
+        elif t == 'session.text.ended':
+            if not self.spoke: self.md.feed(d.get('text', ''))
+            self.md.end(); self.spoke = False; self.send('Ln')
+        elif t == 'session.tool.input.started': self.tools[d.get('id')] = d.get('name', '?'); self.send('S' + plain(d.get('name', 'Working')) + '...')
+        elif t == 'session.tool.called':
+            x = tool_text(self.tools.get(d.get('id'), 'tool'), d.get('input')); self.md.end(); self.send('Lt' + x); self.send('S' + x[:60])
+        elif t in ('session.tool.success', 'session.tool.failed'):
+            name = self.tools.pop(d.get('id'), ''); bad = t.endswith('failed')
+            if bad: self.error((d.get('error') or {}).get('message') or 'That did not work')
+            if bad or (d.get('metadata') or {}).get('exit'):          # what the compiler said
+                for l in [x for x in out_text(d).split('\n') if x.strip()][-8:]: self.send('Lc' + plain(l)[:300])
+            self.send('SWaiting for the model...')
+        elif t == 'session.retry.scheduled': self.send('SThe model is busy, trying again...')
+        elif t in ('session.step.failed', 'session.execution.failed'):
+            m = (d.get('error') or {}).get('message') or 'The model stopped with an error'
+            if m != self.note and 'interrupted' not in m.lower(): self.error(m)
+            self.note = m
+            if t == 'session.execution.failed': self.finish()
+        elif t == 'session.execution.interrupted': self.md.end(); self.info('Stopped.'); self.finish()
+        elif t in ('session.execution.succeeded', 'session.idle'):
+            if self.busy: self.finish()
+        elif t == 'session.usage.updated': self.cost = d.get('cost') or 0
+        elif t == 'session.renamed': self.title = d.get('title', ''); self.send('T' + plain(self.title)[:60])
+        elif t == 'permission.asked': self.ask({'kind': 'perm', 'id': d['id'], 'what': d.get('resources') or [], 'action': d.get('action', '?')})
+        elif t == 'permission.replied': self.unask(d.get('requestID'))
+        elif t == 'form.created':           # a question with choices: this window cannot show it
+            try: api('DELETE', '/api/session/%s/form/%s' % (self.sid, d.get('id') or d.get('formID')))
+            except Trouble: pass
+    def finish(self):
+        self.md.end(); self.tools = {}; self.note = ''; self.spoke = False
+        for a in [a for a in self.asks if a['kind'] == 'perm']: self.unask(a['id'])
+        self.bar(); self.save(); icons(); self.ready()
+    # ---- questions
+    def ask(self, a):
+        if any(x['id'] == a['id'] for x in self.asks): return
+        self.asks.append(a)
+        if len(self.asks) == 1: self.question()
+    def question(self):
+        a = self.asks[0]
+        if a['kind'] == 'amiga': self.send('Lc' + plain(a['cmd'])[:600]); self.send('QRun this on the Amiga?'); return
+        for w in a['what'][:12]:
+            for l in str(w).split('\n')[:12]: self.send('Lc' + plain(l)[:600])
+        self.send('Q' + {'shell': 'Allow this command?', 'edit': 'Allow this change?', 'external_directory': 'Allow this place?'}.get(a['action'], 'Allow ' + plain(a['action']) + '?'))
+    def unask(self, i):
+        first = self.asks and self.asks[0]['id'] == i; self.asks = [a for a in self.asks if a['id'] != i]
+        if first: self.send('K'); self.asks and self.question()
+    def answer(self, c):
+        if not self.asks: return
+        a = self.asks[0]
+        if a['kind'] == 'amiga':
+            self.unask(a['id'])
+            if c == 'A': self.allow_runs = True
+            if c == 'N': self.over(a['id'], None, 'The user said no.')
+            else: self.start_run(a['id'])
+        else:
+            try: api('POST', '/api/session/%s/permission/%s/reply' % (self.sid, a['id']), {'decision': {'Y': 'once', 'A': 'always', 'N': 'reject'}[c]})
+            except Trouble as e: self.error(e)
+            self.unask(a['id'])
+    # ---- running things on the Amiga
+    def request(self, cmd, cwd, done):      # from opencode, through the command `amiga`
+        with self.lock:
+            d = amiga_dir(cwd)
+            if not d: return done(1, 'Only drawers inside %s can be used on the Amiga.' % TOP)
+            self.run_no += 1; n = self.run_no; self.runs[n] = {'cmd': cmd, 'dir': d, 'out': [], 'done': done}
+            if self.allow_runs: self.send('Lt' + plain('Amiga: ' + cmd)[:200]); self.start_run(n)
+            else: self.ask({'kind': 'amiga', 'id': n, 'cmd': cmd})
+            return n
+    def start_run(self, n):
+        r = self.runs[n]
+        if any(x.get('going') for k, x in self.runs.items()): return self.over(n, None, 'Another program is still running on the Amiga. Close that first.')
+        r['going'] = True; self.send('J%d\x01%s\x01%s' % (n, plain(r['dir']), plain(r['cmd']).replace('\x02', '').replace('\x03', '')))
+    def over(self, n, code, why=''):
+        r = self.runs.pop(n, None)
+        if not r: return
+        text = why or '\n'.join(r['out']); r['done'](1 if code is None else code, text)
+    def mine(self, cmd, cwd):               # the user's own Run: the result goes along with the next message
+        def done(code, text):
+            for l in text.split('\n')[-40:] if text else []: self.send('Lc' + plain(l)[:300])
+            self.info('%s ended, return code %d.%s' % (plain(cmd), code, ' opencode is told with your next message.'))
+            self.report = 'On the Amiga I ran `%s` in %s. Return code %d. It printed:\n%s\n(that is all it printed)\n' % (cmd, cwd, code, text[-3000:] or '(nothing)')
+        with self.lock:
+            self.run_no += 1; n = self.run_no; self.runs[n] = {'cmd': cmd, 'dir': amiga_dir(cwd) or AMIGA_TOP, 'out': [], 'done': done}
+            self.send('LtAmiga: ' + plain(cmd)[:200]); self.start_run(n)
+    report = ''
+    # ---- lists
+    def list(self, k):
+        rows = []
+        if k == 'o':
+            for x in api('GET', '/api/session?limit=60&order=desc').get('data', []):
+                if x.get('parentID') or x.get('time', {}).get('archived'): continue
+                d = x.get('location', {}).get('directory', TOP)
+                rows.append((x['id'], time.strftime('%d %b %H:%M  ', time.localtime(x['time']['updated'] / 1000)) + (x.get('title') or 'No title yet')[:60] + '  (' + short(d) + ')'))
+        elif k == 'm':
+            own, free, paid = [], [], []
+            for m in api('GET', '/api/model' + place(self.dir)).get('data', []):
+                if not m.get('enabled') or not (m.get('capabilities') or {}).get('tools') or m.get('type', 'chat') != 'chat': continue
+                i = m['providerID'] + '/' + m['id']; c = (m.get('cost') or [{}])[0]; a, b = c.get('input') or 0, c.get('output') or 0
+                name = plain(re.sub(r'\s*\(free\)$', '', m.get('name') or m['id'], flags=re.I)); self.names[i] = name
+                new = -((m.get('time') or {}).get('released') or 0)
+                if m['providerID'] == 'xblade': own.append((new, i, 'YOURS   ' + name))
+                elif m['providerID'] != 'openrouter': continue
+                elif m['id'].endswith(':free'): free.append((new, i, 'FREE    ' + name))
+                elif a > 0 or b > 0: paid.append((name.lower(), i, 'PAID    %-34s $%.2f in, $%.2f out' % (name[:34], a, b) if self.cols > 66 else 'PAID $%.2f/$%.2f  %s' % (a, b, name)))
+            rows = [(i, t) for g in (own, free, paid) for _, i, t in sorted(g)]
+        elif k == 'p': rows = [(d, short(d)) for d in projects()]
+        elif k == 'r': rows = [(p, os.path.relpath(p, self.dir) + time.strftime('   built %d %b %H:%M', time.localtime(os.path.getmtime(p)))) for p in programs(self.dir)]
+        if not rows: self.info({'r': 'No built programs in this project yet. Ask for one, or choose another project.'}.get(k, 'Nothing there yet.'))
+        self.lists[k] = [r[0] for r in rows]
+        with self.lock:
+            for n, (_, t) in enumerate(rows): self.send('I%d %s' % (n, plain(t)[:95]))
+            self.send('E' + k)
+    def choose(self, k, n):
+        l = self.lists.get(k) or []
+        if n >= len(l): return self.ready()
+        v = l[n]
+        if k == 'r': self.ready(); return self.mine('"' + os.path.basename(v) + '"', os.path.dirname(v))
+        if self.busy: self.send('SBusy: Esc stops it'); return
+        if k == 'o': self.show(v)
+        elif k == 'p': self.dir = v; self.new()
+        elif k == 'm':
+            self.model = v
+            if self.sid: api('POST', '/api/session/%s/model' % self.sid, {'model': self.ref()})
+            self.info('Model: ' + (self.names.get(v) or v) + ('' if v.endswith(':free') or v.startswith('xblade/') else '. This one costs money, from your OpenRouter credit.'))
+            self.bar(); self.save(); self.ready()
+    # ---- chats
+    def new(self):
+        self.sid = None; self.cost = 0; self.title = ''; self.report = ''; self.allow_runs = False; self.md = Markdown(self.send, lambda: self.cols)
+        self.send('B'); self.send('TNew chat'); self.send('Lhopencode'); self.info('Project: ' + plain(short(self.dir)), 'Type below and press Return. /help shows the commands.'); self.bar(); self.save(); self.ready()
+    def show(self, sid):
+        self.send('SReading the chat...'); x = api('GET', '/api/session/' + quoted(sid))['data']; ms = api('GET', '/api/session/%s/message?limit=60&order=desc' % quoted(sid)).get('data', [])
+        with self.lock:
+            self.send('B'); self.sid = sid; self.allow_runs = False; self.report = ''; self.cost = x.get('cost') or 0; self.title = x.get('title') or 'Chat'; self.send('T' + plain(self.title)[:60])
+            d = x.get('location', {}).get('directory'); self.dir = d if d and os.path.isdir(d) else TOP
+            m = x.get('model')
+            for y in ms:
+                if not m and y.get('model'): m = y['model']
+            if m: self.model = m['providerID'] + '/' + m['id']
+            for y in reversed(ms):
+                if y.get('type') == 'user' and y.get('text'): self.say(y['text'].split('\n(that is all it printed)\n', 1)[-1] if y['text'].startswith('On the Amiga I ran') else y['text'])
+                elif y.get('type') == 'assistant':
+                    for c in y.get('content', []):
+                        if c.get('type') == 'text' and c.get('text'): self.md.feed(c['text']); self.md.end(); self.send('Ln')
+                        elif c.get('type') == 'tool': self.send('Lt' + tool_text(c.get('name', 'tool'), (c.get('state') or {}).get('input') or c.get('input')))
+                    if (y.get('error') or {}).get('message'): self.error(y['error']['message'])
+            self.bar(); self.save()
+            if sid in (api('GET', '/api/session/active').get('data') or {}):
+                self.busy = True; self.send('SStill working...')
+                for q in api('GET', '/api/session/%s/permission' % quoted(sid)).get('data') or []: self.ask({'kind': 'perm', 'id': q['id'], 'what': q.get('resources') or [], 'action': q.get('action', '?')})
+            else: self.ready()
+    def create(self, name):
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,24}', name): self.error('Use a short name of letters and numbers, like this:  /new stars'); return self.ready()
+        d = TOP + '/' + name; pat = TOP + '/amiga-apps/hello/'
+        if os.path.exists(d): self.error('There is already a project called ' + name + '.'); return self.ready()
+        os.makedirs(d); s = open(pat + 'Makefile').read()
+        s = re.sub(r'\bhello\b', name, s); s = re.sub(r'(?m)^run:.*\n(\t.*\n)*\n?', '', s).replace(', make run = build and start Workbench with this repo on it (disk "Dev")', '').replace(' run ', ' ')
+        open(d + '/Makefile', 'w').write(s); shutil.copyfile(pat + 'hello.c', d + '/' + name + '.c'); shutil.copyfile(pat + 'make-icon.py', d + '/make-icon.py')
+        open(d + '/.gitignore', 'w').write('*.info\n/%s\n' % name); subprocess.run(['git', 'init', '-q', '-b', 'main', d], capture_output=True)
+        icons(); self.dir = d; self.new(); self.info('Made the project ' + name + '. It starts as a small window with a button. Say what it should become.')
+    def message(self, t):
+        w = t.strip().split(None, 1); a = w[1] if len(w) > 1 else ''
+        if w[0] == '/help':
+            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
+        if w[0] == '/new': return self.create(a) if a else (self.send('F/new '), self.ready())
+        if w[0] == '/run' and a: self.ready(); return self.mine(a, self.dir)
+        if w[0] in ('/run', '/models', '/projects', '/chats', '/sessions', '/open'): self.list({'/run': 'r', '/models': 'm', '/projects': 'p'}.get(w[0], 'o')); return self.ready()
+        self.busy = True; self.say(t); self.send('SWaiting for the model...'); self.note = ''
+        if not self.sid:
+            self.sid = api('POST', '/api/session', {'location': {'directory': self.dir}, 'model': self.ref()})['data']['id']; self.save()
+        rep, self.report = self.report, ''
+        api('POST', '/api/session/%s/prompt' % self.sid, {'text': rep + t})
+    # ---- from the Amiga
+    def command(self, l):
+        c, a = l[:1], l[1:]
+        if c == 'r':
+            for r in self.runs.values():
+                if r.get('going') and len(r['out']) < 400: r['out'].append(a)
+        elif c == 'q':
+            for n in [n for n, r in self.runs.items() if r.get('going')]: self.over(n, int(a) if re.fullmatch(r'-?\d+', a) else 20)
+        elif c == 'C' and a.isdigit(): self.cols = max(20, min(250, int(a)))
+        elif c == 'Z': self.alive = False; os.kill(os.getpid(), signal.SIGTERM)
+        elif c in 'YAN' and c: self.answer(c)
+        elif c == 'X':
+            for x in list(self.asks):
+                if x['kind'] == 'amiga': self.unask(x['id']); self.over(x['id'], None, 'The user stopped it.')
+            if self.busy and self.sid: api('POST', '/api/session/%s/interrupt' % self.sid)
+            elif self.busy: self.ready()
+        elif c == 'G': self.list(a[:1])
+        elif c == 'O' and a[1:].isdigit(): self.choose(a[0], int(a[1:]))
+        elif c == 'W' and not self.busy: self.new()
+        elif c == 'M' and a.strip() and not self.busy: self.message(a.replace('\x01', '\n'))
+    def run(self):
+        sid, t = self.last
+        try:
+            try: self.list_names()
+            except Trouble: pass
+            if sid and time.time() - t < 43200: self.show(sid)      # go on where the user was
+            else: self.new()
+        except Trouble as e: self.sid = None; self.new(); self.error(e)
+        threading.Thread(target=self.listen, daemon=True).start()
+        buf = b''
+        while self.alive:
+            try: d = self.s.recv(4096)
+            except OSError: break
+            if not d: break
+            buf += d
+            while b'\n' in buf:
+                l, buf = buf.split(b'\n', 1); l = l.decode('latin-1').rstrip('\r')
+                try:
+                    with self.lock: self.command(l)
+                except Trouble as e: self.error(e); self.ready()
+                except Exception as e: self.error('opencode-link: %s: %s' % (type(e).__name__, e)); self.ready()
+        self.alive = False
+        with self.lock:
+            for n in list(self.runs): self.over(n, None, 'The Amiga went away while this ran. The program may have crashed it.')
+    def list_names(self):
+        for m in api('GET', '/api/model' + place(self.dir)).get('data', []): self.names[m['providerID'] + '/' + m['id']] = plain(re.sub(r'\s*\(free\)$', '', m.get('name') or m['id'], flags=re.I))
+
+def plain_lines(t): return [plain(x) for x in t.split('\n') if x.strip()] or ['?']
+
+cur = None
+def doorman(srv):                           # the command `amiga` knocks here
+    def one(c):
+        try:
+            q = json.loads(c.makefile().readline()); ev = threading.Event(); res = []
+            if not cur or not cur.alive: res = [1, 'The Amiga is not connected now. The user can run it later.']
+            else:
+                n = cur.request(q['cmd'], q['cwd'], lambda code, text: (res.extend([code, text]), ev.set()))
+                if not res and not ev.wait(q.get('wait', 90)):
+                    r = cur.runs.get(n); res = [0, '\n'.join(r['out'] if r else []) + '\n(' + ('It is still running on the Amiga: a program with a window ends when the user closes it.' if r and r.get('going') else 'The user has not answered yet.') + ')']
+            c.sendall(json.dumps(res[:2]).encode() + b'\n')
+        except (OSError, ValueError, KeyError): pass
+        finally: c.close()
+    while True:
+        try: c, _ = srv.accept()
+        except OSError: return
+        threading.Thread(target=one, args=(c,), daemon=True).start()
+
+def amiga():
+    if len(sys.argv) < 2 or sys.argv[1] in ('-h', '--help'): print('amiga COMMAND...   runs an AmigaDOS command on the real Amiga, in this drawer, after the user says yes.\nA built program is a command too: amiga hello'); return 0
+    c = socket.socket(socket.AF_UNIX)
+    try: c.connect(SOCK)
+    except OSError: print('The Amiga is not connected now. The user can run it later.'); return 1
+    c.sendall(json.dumps({'cmd': ' '.join(sys.argv[1:]), 'cwd': os.getcwd()}).encode() + b'\n')
+    r = json.loads(c.makefile().readline() or '[1, "No answer."]'); print(r[1] or '(it printed nothing)'); print('[return code on the Amiga: %d]' % r[0]); return min(abs(r[0]), 100)
+
+def main():
+    global cur
+    signal.signal(signal.SIGHUP, lambda *a: sys.exit(0)); signal.signal(signal.SIGTERM, lambda *a: sys.exit(0)); os.umask(2)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True); pid = STATE[:-5] + '-%d.pid' % PORT
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    for n in range(20):
+        try: srv.bind(('127.0.0.1', PORT)); break
+        except OSError:                     # one left over from a login that dropped
+            try:
+                old = int(open(pid).read())
+                if n in (0, 10) and b'opencode-link' in open('/proc/%d/cmdline' % old, 'rb').read(): os.kill(old, signal.SIGTERM if n == 0 else signal.SIGKILL)
+            except (OSError, ValueError): pass
+            time.sleep(.3)
+    else: print('Something else uses port %d, so Opencode cannot start.' % PORT, flush=True); time.sleep(10); sys.exit(1)
+    open(pid, 'w').write(str(os.getpid())); srv.listen(1)
+    try: os.unlink(SOCK)
+    except OSError: pass
+    door = socket.socket(socket.AF_UNIX); door.bind(SOCK); door.listen(4); threading.Thread(target=doorman, args=(door,), daemon=True).start()
+    print('Connected. Leave this window open while you use Opencode.\r\nClosing it, or Ctrl-C, ends the connection.', flush=True)
+    try:
+        while True:
+            s, _ = srv.accept(); s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if cur:
+                cur.alive = False
+                try: cur.s.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+            cur = Link(s); threading.Thread(target=cur.run, daemon=True).start()
+    except KeyboardInterrupt: pass
+
+sys.exit(amiga() if os.path.basename(sys.argv[0]) == 'amiga' else main())
