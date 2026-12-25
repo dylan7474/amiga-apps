@@ -28,9 +28,15 @@ Echo "This Amiga is 10.77.0.2" >T:online
 AmiTCP:bin/ping >T:ping -c 2 10.77.0.1
 Search >NIL: T:ping " 0% packet loss"
 If WARN
+  Echo "Waiting for the Pico to join the Wi-Fi..."
+  AmiTCP:bin/ping >T:ping -c 15 10.77.0.1
+  Search >NIL: T:ping "bytes from"
+EndIf
+If WARN
   Echo "The Pico modem does not answer. Check that it is plugged in and blinking,"
   Echo "and that Dial is closed. Then restart the Amiga and try again."
   Ask "Press Return."
 EndIf
+AmiTCP:bin/NetTime
 Lab shell
 NewShell "CON:0/20/640/220/Internet/CLOSE" FROM AmiTCP:db/shell

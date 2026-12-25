@@ -3,6 +3,13 @@
 FailAt 21
 Assign AWebPath: ""
 Assign LIBS: AWebPath:Classes ADD
+If NOT EXISTS T:online
+  If EXISTS "AWebPath:/Internet/Go online"
+    CD "AWebPath:/Internet"
+    Execute "Go online"
+    CD AWebPath:
+  EndIf
+EndIf
 If NOT EXISTS ENV:AWeb3
   MakeDir ENV:AWeb3
   Copy AWebPath:Settings ENV:AWeb3 QUIET

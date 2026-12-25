@@ -67,6 +67,9 @@ settings in memory. The Amiga is 10.77.0.2 and the Pico is 10.77.0.1.
   and password, and only a hash goes to the handler, in a RAM file that is deleted. Read only unless `write` is added.
   The `Phobos drive` icon does this for one folder of one share, with writing on.
 
+- **NetTime** `[server]`: sets the clock by SNTP, in UK time with summer time. `Go online` runs it.
+- The icon **Start every time** puts `Internet` into SYS:WBStartup, or takes it out again: going online at every start.
+
 Drive, measured with Samba 4.25: reading 10 KB a second, writing about 2 KB a second (AmiTCP sends 512-byte pieces, cause not
 found). Files were identical both ways.
 
@@ -78,7 +81,7 @@ Measured in Amiberry with the real Pico: 11 KB a second, 211 KB file identical.
 
 `tools/to-stick.sh browser` makes the drawer `Browser`: AWeb 3.5.09 and the ClassAct 2 parts it needs, both fetched from
 Aminet and not kept here. The icon only makes assigns and settings in memory. No https, so use FrogFind for modern sites: it
-turns them into simple pages. Tested in Amiberry with its own network, not yet through AmiTCP and the Pico.
+turns them into simple pages. Tested in Amiberry through AmiTCP and the real Pico. The icon goes online by itself if needed.
 
 ![Browser](docs/browser.png)
 

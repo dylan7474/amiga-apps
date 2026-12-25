@@ -1,0 +1,14 @@
+.KEY nothing
+; Turns "go online when the Amiga starts" on or off. It only adds or removes "Internet" in SYS:WBStartup.
+FailAt 21
+Assign AmiTCP: ""
+If EXISTS SYS:WBStartup/Internet
+  Delete >NIL: SYS:WBStartup/Internet SYS:WBStartup/Internet.info
+  Echo "OFF: the Amiga will no longer go online by itself."
+Else
+  Copy AmiTCP:db/startup SYS:WBStartup/Internet QUIET
+  Copy AmiTCP:db/startup.info SYS:WBStartup/Internet.info QUIET
+  Echo "ON: the Amiga will go online each time it starts."
+  Echo "Open this again to turn it off. Dial needs it off."
+EndIf
+Ask "Press Return."

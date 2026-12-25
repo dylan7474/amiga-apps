@@ -1,4 +1,4 @@
-# make-icon.py FILE.info: a Workbench icon for a script: a globe. It is opened by C:IconX.
+# make-icon.py FILE.info [TOOLTYPE...]: a Workbench icon for a script: a globe. It is opened by C:IconX.
 import math, struct, sys
 W, H = 48, 24
 def pic(sea, line):
@@ -16,7 +16,7 @@ def img(p):
     d = b''.join(int(''.join(str(v >> pl & 1) for v in r), 2).to_bytes(W // 8, 'big') for pl in (0, 1) for r in p)
     return struct.pack('>hhhhhIBBI', 0, 0, W, H, 2, 1, 3, 0, 0) + d
 def text(s): b = s.encode('latin-1') + b'\0'; return struct.pack('>I', len(b)) + b
-types = ['WINDOW=CON:0/245/640/110/Starting/CLOSE', 'DELAY=0']
+types = ['WINDOW=CON:0/245/640/110/Starting/CLOSE', 'DELAY=0'] + sys.argv[2:]
 g = struct.pack('>IhhhhHHHIIIiIHI', 0, 0, 0, W, H + 1, 6, 3, 1, 1, 1, 0, 0, 0, 0, 1)
 NOPOS = 0x80000000
 o = struct.pack('>HH', 0xE310, 1) + g + struct.pack('>BBIIIIIII', 4, 0, 1, 1, NOPOS, NOPOS, 0, 0, 20000)

@@ -1,0 +1,8 @@
+.KEY nothing
+; Lives in SYS:WBStartup as "Internet" and goes online when the Amiga starts.
+; The icon "Start every time" in the Internet drawer puts it there and takes it away.
+FailAt 21
+If EXISTS "Work:DJ Apps/Internet/Go online"
+  CD "Work:DJ Apps/Internet"
+  Execute "Go online"
+EndIf

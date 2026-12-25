@@ -4,8 +4,9 @@
 FailAt 21
 Assign AmiTCP: ""
 If NOT EXISTS T:online
-  Echo "Open Go online first, then this again."
-Else
+  Execute "AmiTCP:Go online"
+EndIf
+If EXISTS T:online
   AmiTCP:bin/Drive 192.168.50.2/media/Amiga Phobos write
 EndIf
 Ask "Press Return."
