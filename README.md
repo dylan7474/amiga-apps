@@ -8,6 +8,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
+| [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Only looks, changes nothing |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
 
 ![Galaxian](docs/galaxian.png)

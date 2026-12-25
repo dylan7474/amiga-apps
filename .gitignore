@@ -11,3 +11,4 @@
 *.adf
 __pycache__/
 /dial/Dial
+/portcheck/PortCheck
