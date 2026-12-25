@@ -1,4 +1,11 @@
 #!/bin/bash
 # Runs on phobos inside the Amiga's login: passes the tunnel on to the container where opencode lives.
-P=7476; pkill -u "$(id -u)" -f "^ssh -tt .*127.0.0.1:$P:" 2>/dev/null && sleep .5     # one left over from a login that dropped
+# After a login with the password it gets the Amiga's public key along. That key may from then on do this and nothing else.
+P=7476; K=$HOME/.ssh/authorized_keys
+if [[ "$*" =~ ^ssh-ed25519\ ([A-Za-z0-9+/]{68})(\ |$) ]] && ! grep -qF "${BASH_REMATCH[1]}" "$K" 2>/dev/null; then
+    { [ -s "$K" ] && [ -n "$(tail -c1 "$K")" ] && echo
+      echo "restrict,pty,port-forwarding,permitopen=\"127.0.0.1:$P\",command=\"bin/opencode-amiga\" ssh-ed25519 ${BASH_REMATCH[1]} opencode on the Amiga"; } >> "$K" \
+      && echo "This Amiga is known now: next time without a password."
+fi
+pkill -u "$(id -u)" -f "^ssh -tt .*127.0.0.1:$P:" 2>/dev/null && sleep .5     # one left over from a login that dropped
 exec ssh -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o LogLevel=ERROR -L 127.0.0.1:$P:127.0.0.1:$P dev@192.168.50.226 opencode-link

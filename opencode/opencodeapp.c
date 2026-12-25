@@ -78,7 +78,8 @@ static BOOL got[NPENS];
 static char in[INMAX + 1], hist[HIST][256];
 static LONG inLen, cur, nhist, hpos;
 static char status[120] = "Not connected yet", question[80], title[100] = "opencode", right[120];
-static BOOL busy, asking, quit, online;
+static BOOL busy, asking, twoway, quit, online;      /* twoway: a question with only Yes and No */
+static ULONG began;                             /* when the model started on it */
 static LONG btnX[3][2];
 static const char *btn[3] = { "Yes", "Always", "No" };
 
@@ -105,10 +106,10 @@ static LONG jobSig = -1;
 /* ---- what is selected with the mouse: from one letter of a line to another; the end can lie before the start ---- */
 struct Pos { LONG line, at; };
 static struct Pos sa, sb;
-static BOOL sel, drag, held;                    /* held: the page followed the text when the drag began */
+static BOOL sel, drag, held;                    /* held: go on following the text when the selection is gone */
 static LONG mx, my;
 static BOOL before(struct Pos *a, struct Pos *b) { return a->line < b->line || (a->line == b->line && a->at < b->at); }
-static void nosel(void) { if (sel) dText = TRUE; sel = FALSE; }
+static void nosel(void) { if (sel) dText = TRUE; sel = FALSE; if (held && !drag) follow = TRUE; held = FALSE; }
 
 /* ---- lines and rows ---- */
 static void addrow(LONG l, LONG st, LONG len, LONG ind)
@@ -178,7 +179,7 @@ static void addline(UBYTE style, const char *t, LONG len, BOOL isprov)
     lines[nlines++] = p; wrap(nlines - 1); dText = TRUE;
 }
 
-static void clearpage(void) { sel = drag = FALSE; prov = FALSE; while (nlines) { nlines--; FreeVec(lines[nlines]); } nrows = 0; top = 0; follow = TRUE; dText = TRUE; }
+static void clearpage(void) { sel = drag = held = FALSE; prov = FALSE; while (nlines) { nlines--; FreeVec(lines[nlines]); } nrows = 0; top = 0; follow = TRUE; dText = TRUE; }
 
 /* ---- drawing ---- */
 static void box(LONG x, LONG y, LONG xx, LONG yy, LONG p) { if (xx >= x && yy >= y) { SetAPen(win->RPort, pen[p]); SetDrMd(win->RPort, JAM1); RectFill(win->RPort, x, y, xx, yy); } }
@@ -274,7 +275,9 @@ static void drawbar(void)
     if (asking) {
         put(x, barY + 3, question, strlen(question), P_BARTEXT, P_BAR); x += (strlen(question) + 1) * cw;
         for (i = 0; i < 3; i++) {
-            LONG w = (strlen(btn[i]) + 2) * cw;
+            LONG w;
+            if (twoway && i == 1) { btnX[i][0] = btnX[i][1] = -1; continue; }
+            w = (strlen(btn[i]) + 2) * cw;
             box(x, barY + 1, x + w - 1, barY + barH - 2, P_BTN);
             put(x + cw, barY + 3, btn[i], strlen(btn[i]), P_BTNTEXT, P_BTN);
             btnX[i][0] = x; btnX[i][1] = x + w - 1; x += w + cw;
@@ -355,7 +358,7 @@ static void scroll(LONG t)
     if (list) { if (t > nshown - vis) t = nshown - vis; if (t < 0) t = 0; if (t != ltop) { ltop = t; dText = TRUE; } return; }
     if (t > nrows - vis) t = nrows - vis;
     if (t < 0) t = 0;
-    follow = t >= nrows - vis;
+    follow = t >= nrows - vis; if (!drag) held = FALSE;
     if (t != top) { top = t; dText = TRUE; }
 }
 
@@ -495,14 +498,17 @@ static void settitle(const char *t) { sprintf(title, "opencode: %.80s", t); SetW
 
 static void setin(const char *t);
 
+static ULONG now(void) { ULONG a, b; CurrentTime(&a, &b); return a; }
+static void call(void) { if (!(win->Flags & WFLG_WINDOWACTIVE)) DisplayBeep(NULL); }      /* only when the user is busy elsewhere; NULL = every screen */
+
 static void got_line(char *t, LONG n)
 {
     switch (t[0]) {
     case 'L': if (n >= 2) addline(t[1], t + 2, n - 2, FALSE); break;
     case 'P': if (n >= 2) addline(t[1], t + 2, n - 2, TRUE); break;
     case 'S': sprintf(status, "%.70s   (Esc stops)", t + 1); dBar = TRUE; break;
-    case 'R': busy = asking = FALSE; strcpy(status, "Ready"); dBar = TRUE; break;
-    case 'Q': sprintf(question, "%.70s", t + 1); asking = TRUE; closelist(); dBar = TRUE; DisplayBeep(scr); break;
+    case 'R': if (busy && now() - began >= 5) call(); busy = asking = FALSE; strcpy(status, "Ready"); dBar = TRUE; break;
+    case 'Q': case 'U': sprintf(question, "%.70s", t + 1); asking = TRUE; twoway = t[0] == 'U'; closelist(); dBar = TRUE; call(); break;
     case 'K': asking = FALSE; dBar = TRUE; break;
     case 'B': clearpage(); break;
     case 'T': settitle(t + 1); break;
@@ -523,7 +529,7 @@ static void hangup(const char *why)
     if (s >= 0) CloseSocket(s);
     s = -1; lfill = 0; busy = asking = FALSE; right[0] = 0; closelist(); freeitems();
     if (online) { addline('e', why, strlen(why), FALSE); online = FALSE; }
-    strcpy(status, "Waiting for the login..."); dBar = TRUE;
+    strcpy(status, "Connecting..."); dBar = TRUE;
 }
 
 static void dial(void)
@@ -557,10 +563,10 @@ static void setin(const char *t) { strcpy(in, t); inLen = cur = strlen(in); dIn 
 static void enter(void)
 {
     if (!inLen) return;
-    if (s < 0) { strcpy(status, "Not connected: log in in the other window first"); dBar = TRUE; return; }
+    if (s < 0) { strcpy(status, "Not connected yet: look at the other window"); dBar = TRUE; return; }
     if (busy) { strcpy(status, "The model is still working. Esc stops it."); dBar = TRUE; return; }
     if (inLen < 256) { if (nhist == HIST) { memmove(hist[0], hist[1], (HIST - 1) * 256); nhist--; } in[inLen] = 0; strcpy(hist[nhist++], in); }
-    hpos = nhist; sendline('M', in, inLen); busy = TRUE; follow = TRUE; setin(""); dText = TRUE;
+    hpos = nhist; sendline('M', in, inLen); busy = TRUE; began = now(); follow = TRUE; setin(""); dText = TRUE;
 }
 
 static void insert(const char *t, LONG n)
@@ -609,7 +615,7 @@ static void copylines(struct Pos a, struct Pos z, const char *only)      /* only
 
 static void copy(void)                          /* the selection, or else what is being typed */
 {
-    if (sel) { if (before(&sa, &sb)) copylines(sa, sb, NULL); else copylines(sb, sa, NULL); return; }
+    if (sel) { if (before(&sa, &sb)) copylines(sa, sb, NULL); else copylines(sb, sa, NULL); if (held) nosel(); return; }      /* and on with the text */
     if (inLen) {
         LONG i; char *t = AllocVec(inLen, MEMF_ANY);
         if (!t) return;
@@ -682,7 +688,7 @@ static void dragto(void)
     sb = p; sel = sa.line != sb.line || sa.at != sb.at; dText = TRUE;
 }
 
-static void dragend(void) { if (!drag) return; drag = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS); if (held) follow = TRUE; if (sel) note("Right Amiga and C copies this"); }
+static void dragend(void) { if (!drag) return; drag = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS); if (!sel) nosel(); else note("Right Amiga and C copies this"); }
 
 static void press(LONG x, LONG y, BOOL sh, ULONG sec, ULONG mic)
 {
@@ -698,11 +704,11 @@ static void press(LONG x, LONG y, BOOL sh, ULONG sec, ULONG mic)
             LONG at = p.at; if (at && (at >= l->len || !PART(l->text[at]))) at--;
             for (sa.at = at; sa.at > 0 && PART(l->text[sa.at - 1]);) sa.at--;
             for (sb.at = at; sb.at < l->len && PART(l->text[sb.at]);) sb.at++;
-            sel = sb.at > sa.at; dText = TRUE; if (sel) note("Right Amiga and C copies this");
+            sel = sb.at > sa.at; dText = TRUE; if (sel) { held = follow; follow = FALSE; } if (sel) note("Right Amiga and C copies this");
             return;
         }
     }
-    drag = TRUE; held = follow; follow = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS | IDCMP_MOUSEMOVE | IDCMP_INTUITICKS);
+    drag = TRUE; held = held || follow; follow = FALSE; ModifyIDCMP(win, IDCMP_ALWAYS | IDCMP_MOUSEMOVE | IDCMP_INTUITICKS);
 }
 
 static void rub(LONG at) { if (at < 0 || at >= inLen) return; memmove(in + at, in + at + 1, inLen - at); inLen--; cur = at; dIn = TRUE; }
@@ -741,7 +747,7 @@ static void key(struct IntuiMessage *m)
         if (sh && c == 0x4D) c = 0x49;
         listkey(c, b, n); return;
     }
-    if (asking && !inLen && (c == 0x15 || c == 0x20 || c == 0x36)) { answer(c == 0x15 ? 0 : c == 0x20 ? 1 : 2); return; }
+    if (asking && !inLen && (c == 0x15 || c == 0x20 || c == 0x36)) { if (c != 0x20 || !twoway) answer(c == 0x15 ? 0 : c == 0x20 ? 1 : 2); return; }
     switch (c) {
     case 0x41: if (sh) { memmove(in, in + cur, inLen - cur + 1); inLen -= cur; cur = 0; dIn = TRUE; } else rub(cur - 1); return;
     case 0x46: rub(cur); return;
@@ -829,7 +835,7 @@ static void about(void)
 static void slash(const char *t)                 /* a command from the menu; what is being typed stays */
 {
     if (s < 0 || busy) { strcpy(status, busy ? "The model is still working. Esc stops it." : "Not connected"); dBar = TRUE; return; }
-    closelist(); sendline('M', t, strlen(t)); busy = TRUE; follow = TRUE; dText = TRUE;
+    closelist(); sendline('M', t, strlen(t)); busy = TRUE; began = now(); follow = TRUE; dText = TRUE;
 }
 
 static void leave(void)
@@ -949,7 +955,7 @@ int main(int argc, char **argv)
         WA_Activate, FALSE, WA_NewLookMenus, TRUE, WA_ReportMouse, TRUE, WA_IDCMP, IDCMP_ALWAYS, TAG_DONE);
     if (!win) goto end;
     SetMenuStrip(win, menu); WindowToBack(win);         /* the password goes into the login window first */
-    addline('h', "opencode", 8, FALSE); addline('i', "Waiting for the login. Type your password in the other window.", 61, FALSE);
+    addline('h', "opencode", 8, FALSE); addline('i', "Connecting. If the other window asks for a password, type it there.", 67, FALSE);
     layout(TRUE); hangup("");
     while (!quit) {
         fd_set r; struct timeval t; ULONG sig; LONG n;

@@ -1,8 +1,10 @@
 .KEY nothing
 ; Opens Opencode: goes online if needed, starts the program OpencodeApp, and logs in to phobos,
 ; which passes it on to the container (bin/opencode-amiga there). This window stays open while it is used.
+; The first time it makes a key, which phobos learns when you log in with the password. After that there is no password.
+; The key can only open Opencode. To take it back: delete its line in ~/.ssh/authorized_keys on phobos.
 ; Another server: change the login and the address in the bebbossh line.
-FailAt 21
+FailAt 300
 Stack 32768
 Assign OPENCODE: ""
 Assign >NIL: AmiTCP: EXISTS
@@ -15,9 +17,16 @@ If NOT EXISTS T:online
   Execute "AmiTCP:Go online"
 EndIf
 If EXISTS T:online
+  If NOT EXISTS ENVARC:.ssh/opencode
+    If NOT EXISTS ENVARC:.ssh
+      MakeDir ENVARC:.ssh
+    EndIf
+    Echo "Making a key for this Amiga, once. Then type the password one last time."
+    AmiTCP:bin/bebbosshkeygen >NIL: -f ENVARC:.ssh/opencode -C opencode
+  EndIf
   Run >NIL: OPENCODE:OpencodeApp
   Echo "Logging in to phobos for Opencode."
-  AmiTCP:bin/bebbossh -L 127.0.0.1:7476:127.0.0.1:7476 djones@192.168.50.2 bin/opencode-amiga
+  AmiTCP:bin/bebbossh -i ENVARC:.ssh/opencode -L 127.0.0.1:7476:127.0.0.1:7476 djones@192.168.50.2 bin/opencode-amiga `Type ENVARC:.ssh/opencode.pub`
   If WARN
     Ask "The login ended. Press Return."
   EndIf

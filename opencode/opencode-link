@@ -6,6 +6,7 @@ reached through the SSH tunnel. It talks to `opencode serve` on this machine, wh
 the Amiga goes away. One line each way, Latin-1, first character = what it is.
   to the Amiga:   L<style><text> a finished line     P<style><text> the line being written (replaces itself)
                   S<text> status   R ready for a message   Q<text> may I? (answer Y, A or N)   K question gone
+                  U<text> the same with only Yes and No
                   B clear the page   T<text> window title   V<text> right side of the bar: model, project, money
                   I<number> <text> one of a list   E<kind> end of that list   F<text> put this in the input line
                   J<number>\\x01<directory>\\x01<command> run this AmigaDOS command
@@ -243,7 +244,7 @@ class Link:
         self.tools, self.runs, self.run_no, self.allow_runs, self.note, self.spoke = {}, {}, 0, False, '', False
         try: st = json.load(open(STATE))
         except (OSError, ValueError): st = {}
-        self.model = st.get('model') or FREE; self.dir = st.get('dir') if os.path.isdir(st.get('dir') or '') else TOP; self.last = st.get('sid'), st.get('t', 0)
+        self.model = st.get('model') or FREE; self.recent = [m for m in st.get('recent') or [] if isinstance(m, str)][:8]; self.dir = st.get('dir') if os.path.isdir(st.get('dir') or '') else TOP; self.last = st.get('sid'), st.get('t', 0)
         self.names = {}
     # ---- to the Amiga
     def send(self, line):
@@ -265,7 +266,7 @@ class Link:
     def save(self):
         try:
             os.makedirs(os.path.dirname(STATE), exist_ok=True)
-            with open(STATE + '.new', 'w') as f: json.dump({'model': self.model, 'dir': self.dir, 'sid': self.sid, 't': time.time()}, f)
+            with open(STATE + '.new', 'w') as f: json.dump({'recent': self.recent, 'model': self.model, 'dir': self.dir, 'sid': self.sid, 't': time.time()}, f)
             os.replace(STATE + '.new', STATE)
         except OSError: pass
     def ref(self): p, i = self.model.split('/', 1); return {'id': i, 'providerID': p}
@@ -339,7 +340,7 @@ class Link:
         if len(self.asks) == 1: self.question()
     def question(self):
         a = self.asks[0]
-        if a['kind'] == 'publish': self.send('QPut this on GitHub, where anyone can see it?'); return
+        if a['kind'] == 'publish': self.send('UPut this on GitHub, where anyone can see it?'); return
         if a['kind'] == 'amiga': self.send('Lc' + plain(a['cmd'])[:600]); self.send('QRun this on the Amiga?'); return
         for w in a['what'][:12]:
             for l in str(w).split('\n')[:12]: self.send('Lc' + plain(l)[:600])
@@ -409,6 +410,8 @@ class Link:
                 elif m['id'].endswith(':free'): free.append((new, i, 'FREE    ' + name))
                 elif a > 0 or b > 0: paid.append((name.lower(), i, 'PAID    %-34s $%.2f in, $%.2f out' % (name[:34], a, b) if self.cols > 66 else 'PAID $%.2f/$%.2f  %s' % (a, b, name)))
             rows = [(i, t) for g in (own, free, paid) for _, i, t in sorted(g)]
+            text = dict(rows); top = [i for i in dict.fromkeys([self.model] + self.recent) if i in text]     # the ones used lately come first
+            rows = [(i, text[i] + ('   (in use)' if i == self.model else '   (used lately)')) for i in top] + [x for x in rows if x[0] not in top]
         elif k == 'p': rows = [(d, short(d)) for d in projects()]
         elif k == 'r': rows = [(p, os.path.relpath(p, self.dir) + time.strftime('   built %d %b %H:%M', time.localtime(os.path.getmtime(p)))) for p in programs(self.dir)]
         if not rows: self.info({'r': 'No built programs in this project yet. Ask for one, or choose another project.'}.get(k, 'Nothing there yet.'))
@@ -614,6 +617,7 @@ class Link:
         if w[0] == '/diff': return self.diff(a.strip() == 'all')
         if w[0] == '/run' and a: self.ready(); return self.mine(a, self.dir)
         if w[0] in ('/run', '/models', '/projects', '/chats', '/sessions', '/open'): self.list({'/run': 'r', '/models': 'm', '/projects': 'p'}.get(w[0], 'o')); return self.ready()
+        self.recent = ([self.model] + [m for m in self.recent if m != self.model])[:8]
         self.busy = True; self.say(t); self.send('SWaiting for the model...'); self.note = ''
         if not self.sid:
             self.sid = api('POST', '/api/session', {'location': {'directory': self.dir}, 'model': self.ref()})['data']['id']; self.save()
