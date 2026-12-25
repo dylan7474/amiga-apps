@@ -10,6 +10,7 @@ the Amiga goes away. One line each way, Latin-1, first character = what it is.
                   I<number> <text> one of a list   E<kind> end of that list   F<text> put this in the input line
                   J<number>\\x01<directory>\\x01<command> run this AmigaDOS command
       styles:     n normal  h heading  c code or table  u you  t tool  i information  e error
+                  + line added  - line taken away (in /diff)
       in text:    \\x02 bold on/off   \\x03 code on/off
   from the Amiga: M<text> message (\\x01 = new line)   Y yes   A yes, always in this chat   N no   X stop
                   G<kind> list   O<kind><number> choose     kinds: o chats  m models  p projects  r programs to run
@@ -17,7 +18,7 @@ the Amiga goes away. One line each way, Latin-1, first character = what it is.
                   r<text> a line the command printed   q<number> it ended with this return code
 The command `amiga` (same file, other name) lets opencode run something on the Amiga, after a Yes there.
 """
-import base64, hashlib, json, os, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import base64, difflib, hashlib, json, os, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 HOME = os.path.expanduser('~'); PORT = int(os.environ.get('OPENCODE_LINK_PORT', 7476)); API = os.environ.get('OPENCODE_LINK_API', 'http://127.0.0.1:4096')
 TOP = os.environ.get('OPENCODE_LINK_TOP', '/projects'); AMIGA_TOP = os.environ.get('OPENCODE_LINK_AMIGA', 'Phobos:Projects')
 KEEP = os.environ.get('OPENCODE_LINK_KEEP', HOME + '/.local/state/opencode-link-keep')
@@ -184,6 +185,15 @@ class Keep:
     def end(self):
         t = self.turns()
         if t and any('after' not in x for x in t.values()): now = self.snap(); [x.setdefault('after', now) for x in t.values()]; self.put(t)
+    def diff(self, mids):
+        self.end(); t = self.turns(); mids = [m for m in mids if m in t]
+        if not mids: return None
+        a, b = t[mids[0]]['before'], t[mids[-1]]['after']; out = []
+        for f in sorted(set(a) | set(b)):
+            x, y = a.get(f), b.get(f)
+            if (x or [0])[0] == (y or [0])[0] or f.endswith('.info'): continue
+            out.append({'file': f, 'status': 'added' if not x else 'deleted' if not y else 'modified', 'patch': patch(*[z and open(self.d + '/' + z[0], 'rb').read() for z in (x, y)])})
+        return out
     def go(self, mid, to):                  # to = 'before' or 'after'; only what that message changed is touched
         self.end(); x = self.turns().get(mid)
         if not x: return None
@@ -196,6 +206,11 @@ class Keep:
                 os.remove(p); d = os.path.dirname(p)
                 while d.startswith(self.top + '/') and not os.listdir(d): os.rmdir(d); d = os.path.dirname(d)
         return moved
+
+def patch(a, b):                            # like opencode's own, for the copies in Keep
+    if any(x is not None and b'\0' in x for x in (a, b)): return ''
+    a, b = [(x or b'').decode('utf-8', 'replace').splitlines() for x in (a, b)]
+    return '\n'.join(list(difflib.unified_diff(a, b, lineterm='', n=2))[2:])
 
 def in_git(d): return subprocess.run(['git', '-C', d, 'rev-parse', '--show-toplevel'], capture_output=True).returncode == 0
 
@@ -444,6 +459,29 @@ class Link:
         if not k: self.rebuild(moved)
         if back: self.send('LiType what you want instead, or /redo to bring it back.')
         self.send('Ln'); self.report = ''; self.ready()
+    def diff(self, whole):                  # what the last message changed, or the whole chat
+        old = api('GET', '/api/session/' + self.sid)['data'].get('revert') or {} if self.sid else {}; cut = old.get('messageID')
+        ms = [m for m in self.asked() if not cut or m['id'] < cut] if self.sid else []
+        if not ms: self.error('Nothing has been changed in this chat yet.'); return self.ready()
+        self.busy = True; self.send('SLooking for changes...'); k = self.keep(); use = ms if whole else ms[-1:]
+        if k: fs = k.diff([m['id'] for m in use])
+        else: fs = api('GET', '/api/session/%s/diff?from=%s&to=%s&context=2' % (self.sid, use[0]['id'], use[-1]['id']), timeout=60).get('data', [])
+        self.send('Lh' + ('Changed in this chat' if whole else 'Changed by: ' + plain(use[-1].get('text', '').split('\n(that is all it printed)\n', 1)[-1].split('\n')[0])[:200]))
+        if fs is None: self.error('No copy was kept for that message, so it cannot be shown.'); self.send('Ln'); return self.ready()
+        fs = [f for f in fs if not f['file'].endswith('.info')]; left = 300
+        if not fs: self.send('LiNo files were changed.')
+        for f in fs:
+            p = f.get('patch') or ''; body = p[p.index('@@'):].split('\n') if '@@' in p else []
+            add, gone = sum(l[:1] == '+' for l in body), sum(l[:1] == '-' for l in body)
+            self.send('Ln'); self.send('Lh%s  %s' % (plain(f['file']), {'added': 'new file', 'deleted': 'deleted'}.get(f.get('status'), 'changed') + (', %d added, %d taken away' % (add, gone) if body else ' (a program or picture)')))
+            for l in body:
+                if l.startswith('\\') or not l: continue
+                if left <= 0: break
+                left -= 1; h = re.match(r'@@ -\d+(?:,\d+)? \+(\d+)', l)
+                if h: self.send('LiLine %s:' % h.group(1))
+                else: self.send('L%s%s %s' % (l[0] if l[0] in '+-' else 'n', l[0], plain(l[1:].expandtabs(4))[:300]))
+        if left <= 0: self.send('LiThere is more: only the first 300 lines are shown.')
+        self.send('Ln'); self.ready()
     def rebuild(self, files):
         root = subprocess.run(['git', '-C', self.dir, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip() or self.dir; dirs = []
         for f in files:
@@ -472,9 +510,10 @@ class Link:
     def message(self, t):
         w = t.strip().split(None, 1); a = w[1] if len(w) > 1 else ''
         if w[0] == '/help':
-            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/undo          take back your last message and what it changed', '/redo          bring that back', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
+            self.say(t); self.info('/new NAME      make a new project', '/run COMMAND   run an AmigaDOS command or a program in this project', '/run           choose a built program', '/undo          take back your last message and what it changed', '/redo          bring that back', '/diff          show what your last message changed', '/diff all      show what this whole chat changed', '/models   /projects   /chats', 'Anything else goes to the model. Esc stops it.'); return self.ready()
         if w[0] == '/new': return self.create(a) if a else (self.send('F/new '), self.ready())
         if w[0] in ('/undo', '/redo'): return self.undo(w[0] == '/undo')
+        if w[0] == '/diff': return self.diff(a.strip() == 'all')
         if w[0] == '/run' and a: self.ready(); return self.mine(a, self.dir)
         if w[0] in ('/run', '/models', '/projects', '/chats', '/sessions', '/open'): self.list({'/run': 'r', '/models': 'm', '/projects': 'p'}.get(w[0], 'o')); return self.ready()
         self.busy = True; self.say(t); self.send('SWaiting for the model...'); self.note = ''

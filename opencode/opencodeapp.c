@@ -191,6 +191,8 @@ static void drawrow(LONG n)
         case 'u': fg = P_YOU; bg = P_YOUBG; break;
         case 't': case 'i': fg = P_DIM; break;
         case 'e': fg = P_ERR; break;
+        case '+': allbold = TRUE; break;          /* added: bold white; taken away: grey. The sign says it too */
+        case '-': fg = P_DIM; break;
         }
         for (i = 0; i < q->start; i++) { if (p->text[i] == BOLD) b = !b; if (p->text[i] == CODE) c = !c; }
         SetSoftStyle(rp, 0, FSF_BOLD);
@@ -609,7 +611,7 @@ static void key(struct IntuiMessage *m)
 static const struct { const char *label, *font; UBYTE size; } sizes[] = {
     { "Tiny", "topaz.font", 8 }, { "Small", "courier.font", 11 }, { "Medium", "courier.font", 13 },
     { "Large", "courier.font", 15 }, { "Very large", "courier.font", 18 }, { "Huge", "courier.font", 24 } };
-enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_SIZE };
+enum { M_NEW = 1, M_OPEN, M_STOP, M_ABOUT, M_QUIT, M_FONT, M_BIGGER, M_SMALLER, M_MODEL, M_PROJ, M_NEWPROJ, M_RUN, M_UNDO, M_REDO, M_DIFF, M_DIFFALL, M_SIZE };
 static struct NewMenu nm[] = {
     { NM_TITLE, "opencode", 0, 0, 0, 0 },
     { NM_ITEM, "New chat", "N", 0, 0, (APTR)M_NEW },
@@ -622,6 +624,9 @@ static struct NewMenu nm[] = {
     { NM_TITLE, "Change", 0, 0, 0, 0 },
     { NM_ITEM, "Undo", "Z", 0, 0, (APTR)M_UNDO },
     { NM_ITEM, "Redo", "Y", 0, 0, (APTR)M_REDO },
+    { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
+    { NM_ITEM, "Show the last change", "D", 0, 0, (APTR)M_DIFF },
+    { NM_ITEM, "Show all changes", 0, 0, 0, (APTR)M_DIFFALL },
     { NM_TITLE, "Project", 0, 0, 0, 0 },
     { NM_ITEM, "Run a program...", "R", 0, 0, (APTR)M_RUN },
     { NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
@@ -682,6 +687,8 @@ static void domenu(UWORD code)
         case M_RUN: wantlist('r'); break;
         case M_UNDO: slash("/undo"); break;
         case M_REDO: slash("/redo"); break;
+        case M_DIFF: slash("/diff"); break;
+        case M_DIFFALL: slash("/diff all"); break;
         case M_NEWPROJ: closelist(); setin("/new "); break;
         case M_STOP: stopit(); break;
         case M_ABOUT: about(); break;
