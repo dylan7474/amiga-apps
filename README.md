@@ -9,6 +9,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
 | [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
+| [claude](claude) | Claude in a real Amiga window: wraps to any window and font size, scrolls back, Yes / Always / No buttons, list of old conversations. Claude runs on phobos (`claude-link`), reached through an SSH login |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |

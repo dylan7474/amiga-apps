@@ -1,0 +1,23 @@
+.KEY nothing
+; Opens Claude: goes online if needed, starts the program ClaudeApp, and logs in to phobos.
+; The program talks to Claude through this login, so this window stays open while it is used.
+FailAt 21
+Stack 32768
+Assign CLAUDE: ""
+Assign >NIL: AmiTCP: EXISTS
+If WARN
+  Assign AmiTCP: "Work:DJ Apps/Internet"
+EndIf
+If NOT EXISTS T:online
+  CD AmiTCP:
+  Echo >T:quiet "yes"
+  Execute "AmiTCP:Go online"
+EndIf
+If EXISTS T:online
+  Run >NIL: CLAUDE:ClaudeApp
+  Echo "Logging in to phobos for Claude."
+  AmiTCP:bin/bebbossh -L 127.0.0.1:7474:127.0.0.1:7474 djones@192.168.50.2 bin/claude-link
+  If WARN
+    Ask "The login ended. Press Return."
+  EndIf
+EndIf
