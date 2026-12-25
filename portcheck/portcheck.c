@@ -2,15 +2,17 @@
    It asks the emulator which serial port it uses, and the Linux underneath what it can see.
    It only looks: it changes no settings. The report is also saved as PortCheck.txt beside it. */
 #include <exec/types.h>
+#include <exec/libraries.h>
 #include <dos/dos.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <string.h>
 
-/* The emulator's own call, the same one AmiQuit uses. */
-#define TRAP 0xF0FF60
+/* The emulator's own call, the same one AmiQuit uses. It is normally at F0FF60, and
+   uae.resource says where it really is. Its first word is A0xx, where xx differs between
+   versions of the emulator, or 4EB9. */
 typedef ULONG (*Emu)(ULONG, ULONG, ULONG, ULONG, ULONG, ULONG);
-#define emu ((Emu)TRAP)
+static Emu emu;
 #define EMU_CONFIG 82
 #define HOST_OPEN  90
 #define HOST_READ  91
@@ -24,6 +26,32 @@ static void say(const char *s)
     LONG n = strlen(s);
     Write(win, (APTR)s, n);
     if (file) Write(file, (APTR)s, n);
+}
+
+static void sayHex(ULONG v)
+{
+    char t[9];
+    int i;
+    for (i = 7; i >= 0; i--, v >>= 4) t[i] = "0123456789ABCDEF"[v & 15];
+    t[8] = 0;
+    say(t);
+}
+
+static BOOL findEmulator(void)
+{
+    UBYTE *res = (UBYTE *)OpenResource((STRPTR)"uae.resource");
+    ULONG at = 0xF0FF60;
+    UWORD w;
+
+    if (res) {
+        ULONG base = *(ULONG *)(res + sizeof(struct Library) + 8);
+        if (base && !(base & 0xFFFF)) at = base + 0xFF60;
+    }
+    w = *(volatile UWORD *)at;
+    say("0. Emulator: "); say(res ? "found" : "no uae.resource"); say(", call at ");
+    sayHex(at); say(" = "); sayHex(w); say("\n");
+    emu = (Emu)at;
+    return (w & 0xF000) == 0xA000 || (res && w == 0x4EB9);
 }
 
 static void setting(const char *name)
@@ -76,11 +104,11 @@ int main(void)
     char key;
     win = Open("CON:0/12/640/240/PortCheck", MODE_NEWFILE);
     if (!win) return 20;
-    if (*(volatile UWORD *)TRAP != 0xA00E) {
-        say("This Amiga is not an emulator, so there is nothing to check here.\n");
+    file = Open("PROGDIR:PortCheck.txt", MODE_NEWFILE);
+    if (!findEmulator()) {
+        say("The emulator's call was not found, so nothing more can be checked.\n");
         goto end;
     }
-    file = Open("PROGDIR:PortCheck.txt", MODE_NEWFILE);
     say("1. The emulator's settings\n");
     setting("serial_port");
     if (ask("2. Linux version", Q("uname -srm")) ) {
@@ -92,8 +120,8 @@ int main(void)
             Q("(find /lib/modules -name 'ch34*'; ls -d /sys/bus/usb/drivers/ch34*; zcat /proc/config.gz | grep -E 'CH341|USB_SERIAL=')"));
         ask("7. May the emulator use the port?", Q("id"));
     }
-    if (file) { Close(file); file = 0; say("\nSaved as PortCheck.txt.\n"); }
 end:
+    if (file) { Close(file); file = 0; say("\nSaved as PortCheck.txt.\n"); }
     say("Press Return to close.\n");
     Read(win, &key, 1);
     Close(win);
