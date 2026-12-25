@@ -10,3 +10,4 @@
 *.hdf
 *.adf
 __pycache__/
+/dial/Dial

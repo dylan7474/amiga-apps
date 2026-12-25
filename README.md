@@ -7,6 +7,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 |---|---|
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
+| [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
 
 ![Galaxian](docs/galaxian.png)
@@ -28,6 +29,21 @@ The high score is kept in `Galaxian.high` next to the program.
 
 Hold the right mouse button for the menus. Speech needs `narrator.device` and
 `translator.library`, which THEA1200's own Workbench has. Without them the rest still works.
+
+## Dial
+
+Needs a modem on the serial port at 9600 baud. We use an ESP8266 (D1 mini) running Zimodem, see
+[zorrozero](https://github.com/dylan7474/zorrozero). Hold the right mouse button for the menu, or type:
+
+    ATDT"host:port"     connect, for example ATDT"telehack.com:23" (the quotes are needed)
+
+It only uses calls from Kickstart 1.3 and is built for a plain 68000, so it should run on an A500 too
+(not tried yet). Tested in Amiberry with a real D1 mini:
+
+    tools/to-stick.sh --dry-run dial
+    AMIGA_EXTRA="-s serial_port=/dev/ttyUSB0" tools/hidden-amiga.sh start
+
+![Dial](docs/dial.png)
 
 ## Building
 

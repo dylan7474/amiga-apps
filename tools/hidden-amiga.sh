@@ -4,6 +4,7 @@
 #   tools/hidden-amiga.sh start             boots copies of them, sound goes to a silent device
 #   tools/hidden-amiga.sh do ACTION...      clicks, keys and pictures: see amiga-do.py
 #   tools/hidden-amiga.sh stop
+# More settings for the emulator: AMIGA_EXTRA="-s serial_port=/dev/ttyUSB0" tools/hidden-amiga.sh start
 set -euo pipefail
 A=${AMIGA_DEV:-$HOME/amiga-dev}; ROM=${AMIGA_ROM:-$HOME/claude/amiga-bridge/local/amiga/kick31-a1200.rom}
 R=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); T=$A/test; SOCK=amiga-test-wl
@@ -35,10 +36,10 @@ start)
         -s chipset_compatible=A1200 -s chipmem_size=4 -s nr_floppies=0 -s absolute_mouse=mousehack \
         -s gfx_fullscreen_amiga=false -s gfx_width_windowed=1440 -s gfx_height_windowed=1136 \
         -s hardfile2=rw,DH0:"$T/run/thea1200_system.vhd",0,0,0,512,0,,uae0,0 \
-        -s hardfile2=rw,DH1:"$T/run/thea1200_work.vhd",0,0,0,512,0,,uae1,0 > "$T/amiberry.log" 2>&1 &
+        -s hardfile2=rw,DH1:"$T/run/thea1200_work.vhd",0,0,0,512,0,,uae1,0 ${AMIGA_EXTRA:-} > "$T/amiberry.log" 2>&1 &
     for _ in $(seq 40); do silence; sleep .5; done      # keep at it: the sound is reopened while starting
     echo "Running. Record the sound with: parecord -d amigatest.monitor --file-format=wav x.wav" ;;
 do) shift; silence; DISPLAY=$(cat "$T/display") python3 "$R/amiga-do.py" "$@" ;;
 stop) stop ;;
-*) sed -n '2,7p' "$0" ;;
+*) sed -n '2,8p' "$0" ;;
 esac
