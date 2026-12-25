@@ -1,0 +1,12 @@
+# built programs and icons: run make
+*.info
+*.high
+/hello/hello
+/testdrive/TestDrive
+/galaxian/Galaxian
+# never upload Amiga ROMs, system disks or disk images
+*.rom
+*.vhd
+*.hdf
+*.adf
+__pycache__/

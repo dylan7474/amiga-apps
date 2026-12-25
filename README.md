@@ -1,0 +1,70 @@
+# Amiga apps
+
+Programs for the Amiga 1200, written in C on Christmas Day 2026 and after.
+They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own disks.
+
+| App | What it is |
+|---|---|
+| [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
+| [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
+| [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
+
+![Galaxian](docs/galaxian.png)
+
+![TestDrive](docs/testdrive.png)
+
+## Galaxian
+
+Based on our SDL2 game [dylan7474/galaxian](https://github.com/dylan7474/galaxian), with new
+drawing, sound and controls for the Amiga's own chips.
+
+- **Move:** joystick, arrow keys, or A and D
+- **Fire and start:** joystick button, space or Ctrl
+- **P** pause, **Esc** back to the title and then out, **F** show pictures a second
+
+The high score is kept in `Galaxian.high` next to the program.
+
+## TestDrive
+
+Hold the right mouse button for the menus. Speech needs `narrator.device` and
+`translator.library`, which THEA1200's own Workbench has. Without them the rest still works.
+
+## Building
+
+You need the [amiga-gcc](https://codeberg.org/bebbo/amiga-gcc) compiler with NDK 3.2 in
+`~/amiga-dev/toolchain`, and Python 3 (it draws the icons and sprites).
+
+    make -C galaxian
+
+Each app makes a program and its icon (`.info`). Copy both to the Amiga.
+
+## Tools
+
+These are for Linux and need [Amiberry](https://amiberry.com), your own Kickstart 3.1 ROM
+and your own Workbench 3.1 files. **None of those are in this repo and they must never be added.**
+
+| Command | What it does |
+|---|---|
+| `make -C galaxian run` | Opens Workbench in a window, with this repo as the disk "Dev" |
+| `tools/to-stick.sh galaxian` | Builds the app and puts it on the THEA1200 stick, in Work:DJ Apps |
+| `tools/to-stick.sh --dry-run galaxian` | The same, but leaves the stick alone |
+| `tools/hidden-amiga.sh start` | Tests on an Amiga with no window and no sound, so it cannot take the mouse |
+| `tools/pretend-pad.py` | A pretend gamepad, to test joystick games |
+
+`to-stick.sh` makes a backup in `~/amiga-dev/backups` every time, and stops if anything
+other than the app has changed on the disk. The stick must be called `A1200`.
+
+Settings, if your folders are different: `AMIGA_DEV` (default `~/amiga-dev`), `AMIGA_ROM`,
+`STICK` and `DRAWER`. The scripts expect a Workbench folder in `$AMIGA_DEV/workbench`,
+`AmiQuit` (from the THEA1200 WHDLoad package) in `$AMIGA_DEV/local`, and `amitools`
+installed in `$AMIGA_DEV/venv`.
+
+## Things we learned
+
+- `printf` in a program started from its icon opens an extra text window. Do not use it.
+- `RawDoFmt` needs a real `va_list`. Taking the address of the first argument breaks when optimised.
+- `WriteChunkyPixels` is much faster when the width is a multiple of 16.
+- Waiting 20 ms with `UNIT_VBLANK` gives 25 pictures a second. Wait 1 ms to get 50.
+- Read the joystick straight from the chips (`JOY1DAT` and CIA-A). It works with any stick.
+- THEA1200 keeps its Workbench on the stick, in `thea1200_system.vhd` and `thea1200_work.vhd`.
+  Always work from a fresh copy: people change things on the machine too.
