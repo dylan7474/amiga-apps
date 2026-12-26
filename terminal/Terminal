@@ -1,0 +1,24 @@
+.KEY nothing
+; Opens Terminal: a modern terminal over SSH. It needs an IP stack that is already online,
+; or our Internet drawer in Work:DJ Apps: then it goes online first.
+FailAt 21
+Stack 32768
+Assign TERMINAL: ""
+Assign >NIL: Work: EXISTS
+If NOT WARN
+  If EXISTS "Work:DJ Apps/Internet/Go online"
+    Assign >NIL: AmiTCP: EXISTS
+    If WARN
+      Assign AmiTCP: "Work:DJ Apps/Internet"
+    EndIf
+    If NOT EXISTS T:online
+      CD AmiTCP:
+      Echo >T:quiet "yes"
+      Execute "AmiTCP:Go online"
+    EndIf
+    If NOT EXISTS T:online
+      Quit 10
+    EndIf
+  EndIf
+EndIf
+Run >NIL: TERMINAL:TerminalApp

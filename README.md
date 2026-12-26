@@ -12,6 +12,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
 | [claude](claude) | Claude in a real Amiga window: wraps to any window and font size, scrolls back, Yes / Always / No buttons, list of old conversations. Claude runs on phobos (`claude-link`), reached through an SSH login |
 | [opencode](opencode) | A terminal window for [opencode](https://github.com/anomalyco/opencode), which writes and builds Amiga programs on a Linux server: chats, models, projects, and running the result on the Amiga so that opencode sees what it printed |
+| [terminal](terminal) | A modern terminal over SSH: UTF-8, colours, boxes. Runs Claude Code and opencode. There is a ready-made download |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |

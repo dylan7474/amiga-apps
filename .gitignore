@@ -22,3 +22,8 @@ __pycache__/
 /opencode/OpencodeApp
 /radar1090/Radar1090
 /radar1090/Radar1090.settings
+/terminal/Terminal.info
+/terminal/TerminalApp
+/terminal/TermSSH
+/terminal/vt-test
+/terminal/termssh/Debug/

@@ -1,0 +1,158 @@
+diff -ru src/src/bebbossh.cpp termssh/src/bebbossh.cpp
+--- src/src/bebbossh.cpp	2026-12-25 15:49:45.603286864 +0000
++++ termssh/src/bebbossh.cpp	2026-12-26 21:05:20.201462656 +0000
+@@ -259,7 +259,7 @@
+ 
+ #ifdef __AMIGA__
+ 	consoleRemoteChannelNo = remoteChannelNo;
+-	if (!sendEnvLang(remoteChannelNo))
++	if (escape && !sendEnvLang(remoteChannelNo)) // the Terminal (--noesc) can show UTF-8
+ 		return false;
+ #endif
+ 
+@@ -291,7 +291,7 @@
+ 			break;
+ 	}
+ 
+-	if (stdoutBptr) {
++	if (stdoutBptr && escape) {
+ 		Write(stdoutBptr, "\x1b[2;11;12{", 10); // start events mouse, close, resize
+ 	}
+ 	return true;
+@@ -402,7 +402,10 @@
+ 			return;
+ 		p += n;
+ 	} else if (WaitForChar(stdinBptr, 1) == DOSTRUE) {
+-		Read(stdinBptr, p, 1);
++		if (Read(stdinBptr, p, 1) <= 0 && !escape) { // the terminal is gone
++			stopped = true;
++			return;
++		}
+ #if defined LOG_KEYS
+ 		fprintf(keylog, "read1=%02lx ", *p);
+ #endif
+@@ -487,8 +490,23 @@
+ 			} else {
+ 				++p;
+ 			}
+-		} else
+-			++p;
++		} else {
++			int n = 1;
++			while (n < 900 && WaitForChar(stdinBptr, 0) == DOSTRUE) {
++				int k = Read(stdinBptr, c + n, 900 - n);
++				if (k <= 0)
++					break;
++				n += k;
++			}
++			if (n >= 4 && c[0] == 0x9b && c[1] == '1' && c[2] == '2' && c[3] == ';') {
++				static uint8_t keep[900]; // the message about the size is made in the same buffer
++				memcpy(keep, c + 4, n -= 4);
++				if (getConsoleSize() && !sendWindowResize(consoleRemoteChannelNo))
++					stopped = true;
++				memcpy(c, keep, n);
++			}
++			p = c + n;
++		}
+ 	}
+ #else
+ 	{
+@@ -911,6 +929,9 @@
+ 			case '-':
+ 				if (0 == strcmp(arg, "--noesc")) {
+ 					escape = 0;
++#ifdef __AMIGA__
++					Write(Output(), "", 0); // so that the terminal knows this task, and can stop it
++#endif
+ 					continue;
+ 				}
+ 				if (0 == strncmp(arg, "--ciphers", 9)) {
+diff -ru src/src/client.cpp termssh/src/client.cpp
+--- src/src/client.cpp	2026-12-25 15:49:45.604255495 +0000
++++ termssh/src/client.cpp	2026-12-26 21:06:14.922771294 +0000
+@@ -88,7 +88,7 @@
+ 
+ static char const * ERR_MSG[] = {
+ 		"not enough memory",
+-		"can't open bsdsocket.library version >=4",
++		"can't open bsdsocket.library version >=3",
+ 		"can't create a socket",
+ 		"can't resolve the host name",
+ 		"can't connect to given host",
+@@ -552,13 +552,18 @@
+ 			r = 0 == strcmp(k, (char *)hostBase64);
+ 			if (!r) {
+ 				printf("host key %s differs from stored host key %s for host %s\n", hostBase64, k, hostname);
++				if (!escape)
++					printf("\nWARNING: %s has ANOTHER KEY than before. Was it installed again?\nIf not, do not go on: somebody could be listening.\n", hostname);
+ 				replace = true;
+ 			}
+ 			break;
+ 		}
+ 	}
+ 	if (!r) {
+-		printf("do you trust host %s with ssh-ed25519 key %s? Then enter: yes\n", hostname, hostBase64);
++		if (escape)
++			printf("do you trust host %s with ssh-ed25519 key %s? Then enter: yes\n", hostname, hostBase64);
++		else
++			printf("\nThis is your first visit to %s.\nIts key: %s\nTo trust it type yes and Return: ", hostname, hostBase64);
+ 		fflush(stdout);
+ 		*buf = 0;
+ #ifdef __AMIGA__
+@@ -1024,6 +1029,8 @@
+ 			signed l = Read(stdinBptr, p, 100);
+ 			if(SetSignal(0L,SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C)
+ 				exit(0);
++			if (l <= 0)
++				exit(0);
+ #else
+ 			signed l = Read(stdinBptr, p, 1);
+ 			if (l <= 0)
+@@ -1036,7 +1043,7 @@
+ 					goto Outer;
+ 				if (*p <= 4)
+ 					exit(0);
+-				if (*p == '\b') {
++				if (*p == '\b' || *p == 0x7f) {
+ 					if (p > start) {
+ 						--p;
+ 					}
+@@ -1251,14 +1258,14 @@
+ 		logme(L_DEBUG, "created new X25519 key pair");
+ 
+ #ifdef __AMIGA__
+-		SocketBase = OpenLibrary("bsdsocket.library", 4);
++		SocketBase = OpenLibrary("bsdsocket.library", 3);
+ 		logme(L_FINE, "opened bsdsocket.library %08lx", SocketBase);
+ 		if (SocketBase == 0) {
+ 			error = ERROR_BSDSOCKET;
+ 			break;
+ 		}
+ 
+-		SocketBaseTags(SBTM_SETVAL(SBTC_BREAKMASK), 0, TAG_DONE);
++		SocketBaseTags(SBTM_SETVAL(SBTC_BREAKMASK), escape ? 0 : SIGBREAKF_CTRL_C, TAG_DONE); // the Terminal sends it when it is closed
+ 
+ #elif defined(__linux__) || defined(__unix__)
+ 		// No library to open: sockets are part of libc/kernel
+@@ -1586,7 +1593,8 @@
+ //		logme(L_DEBUG, "waitselect max=%ld listeners=%ld acceptors=%ld", maxFd, listeners.getCount(), acceptors.getCount());
+ 
+ #ifdef __AMIGA__
+-		if (0 == WaitSelect(maxFd + 1, &readfds, NULL, NULL, &tv, &signales))
++		signales = SIGBREAKF_CTRL_F;
++		if (0 >= WaitSelect(maxFd + 1, &readfds, NULL, NULL, &tv, &signales))
+ 			continue;
+ 
+ #elif defined(__linux__) || defined(__unix__)
+diff -ru src/src/loaded25519key.cpp termssh/src/loaded25519key.cpp
+--- src/src/loaded25519key.cpp	2026-12-25 15:49:45.607181449 +0000
++++ termssh/src/loaded25519key.cpp	2026-12-26 20:59:57.261991135 +0000
+@@ -74,7 +74,7 @@
+ 
+ 	BPTR kfile = Open(keyfilename, MODE_OLDFILE);
+ 	if (!kfile) {
+-		logme(L_ERROR, "can't open `%s` for reading", keyfilename);
++		logme(L_DEBUG, "can't open `%s` for reading", keyfilename);
+ 		free(defaultKey);
+ 		return false;
+ 	}
