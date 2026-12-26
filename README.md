@@ -6,6 +6,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | App | What it is |
 |---|---|
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
+| [radar1090](radar1090) | Live aircraft on a glowing radar, from a dump1090 receiver on your network. Beeps, inbound alerts, names |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
 | [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
@@ -24,6 +25,8 @@ For the internet, browser and Claude programs you also need a Raspberry Pi Pico 
 Work disk: it is in the same scripts, in `internet/startup`, and in `DRAWER` for `tools/to-stick.sh`.
 
 ![Galaxian](docs/galaxian.png)
+
+![Radar1090](docs/radar1090.png)
 
 ![TestDrive](docs/testdrive.png)
 

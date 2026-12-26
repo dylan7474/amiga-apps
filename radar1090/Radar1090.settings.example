@@ -1,0 +1,2 @@
+; The address of your dump1090 receiver, up to the folder that holds aircraft.json
+http://192.168.1.2:8080/dump1090-fa/data
