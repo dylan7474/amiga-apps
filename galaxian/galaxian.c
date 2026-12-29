@@ -9,6 +9,8 @@
 #include <exec/types.h>
 #include <exec/memory.h>
 #include <devices/audio.h>
+#include <resources/battclock.h>
+#include <proto/battclock.h>
 #include <dos/dos.h>
 #include <graphics/gfxbase.h>
 #include <graphics/modeid.h>
@@ -63,6 +65,7 @@ static void format(char *out, const char *fmt, ...)
     RawDoFmt((STRPTR)fmt, (APTR)a, (void (*)())putch, out);
     va_end(a);
 }
+struct Library *BattClockBase;
 static ULONG seed = 0x2468ace1;
 static ULONG rnd(ULONG n)
 {
@@ -73,14 +76,15 @@ static int iabs(int v) { return v < 0 ? -v : v; }
 
 /* ---- sound: four channels of audio.device ----------------------------------- */
 
-#define RATE 11025
-#define WAVE 32
+#define RATE 22050      /* at half this, the falling notes get false high notes on top */
+#define NWAVES 3        /* one wave in 128, 64 and 32 steps: as fine as each note allows */
 enum { S_SHOOT, S_HIT, S_DIVE, S_DIE, S_COUNT };
 static struct MsgPort *aport;
 static struct IOAudio *io[4], *ctl;
-static BYTE *samples[S_COUNT], *wave;
-static const UWORD slen[S_COUNT] = { 2200, 2800, 8800, 11000 };
-static BOOL sound_ok, busy[4], hum;
+static BYTE *samples[S_COUNT], *waves, *nothing;
+static const UWORD slen[S_COUNT] = { 4400, 5600, 17600, 22000 };
+static BOOL sound_ok, busy[4];
+static int hum;                                 /* steps in the wave now playing, 0 = silent */
 static LONG chipclock;
 
 static void quiet(int c)
@@ -104,48 +108,80 @@ static void start(int c, BYTE *data, int len, int period, int vol, int cycles)
     BeginIO((struct IORequest *)io[c]);
     busy[c] = TRUE;
 }
+/* The chip holds the last level of a note that was cut off, which can be heard as a
+   buzz, even after the program has ended.  So end with a moment of nothing. */
+static void hush(int c)
+{
+    start(c, nothing, 32, 200, 0, 1);
+}
 static void sfx(int c, int s, int vol)
 {
     if (!demo) start(c, samples[s], slen[s], chipclock / RATE, vol, 1);
 }
-static void tone(int hz, int vol)               /* channel 3: a steady note */
+static void control(int command, int flags)     /* for the note on channel 3 */
 {
-    int period = chipclock / WAVE / hz;
-    if (!sound_ok) return;
-    if (!vol) { quiet(3); hum = FALSE; return; }
-    if (!hum) { start(3, wave, WAVE, period, vol, 0); hum = TRUE; return; }
     ctl->ioa_Request.io_Unit = io[3]->ioa_Request.io_Unit;
-    ctl->ioa_Request.io_Command = ADCMD_PERVOL;
-    ctl->ioa_Request.io_Flags = ADIOF_PERVOL | IOF_QUICK;
-    ctl->ioa_Period = period;
-    ctl->ioa_Volume = vol;
+    ctl->ioa_Request.io_Command = command;
+    ctl->ioa_Request.io_Flags = flags | IOF_QUICK;
     BeginIO((struct IORequest *)ctl);
     WaitIO((struct IORequest *)ctl);
+}
+static void tone(int hz, int vol)               /* channel 3: a steady note */
+{
+    int steps = hz <= 220 ? 128 : hz <= 440 ? 64 : 32;
+    if (!sound_ok) return;
+    if (hum && (!vol || steps != hum)) {        /* stop where the wave is at zero: no click */
+        control(ADCMD_FINISH, ADIOF_SYNCCYCLE);
+        WaitIO((struct IORequest *)io[3]);
+        busy[3] = FALSE; hum = 0;
+        if (!vol) hush(3);
+    }
+    if (!vol) return;
+    if (!hum) {                                 /* the waves lie one after the other: 128, 64, 32 */
+        start(3, waves + 256 - 2 * steps, steps, chipclock / steps / hz, vol, 0);
+        hum = steps; return;
+    }
+    ctl->ioa_Period = chipclock / steps / hz;
+    ctl->ioa_Volume = vol;
+    control(ADCMD_PERVOL, ADIOF_PERVOL);
 }
 /* A note that slides from f0 to f1 Hz while fading, with some hiss mixed in. */
 static void slide(BYTE *b, int n, int f0, int f1, int wobble, int hiss)
 {
-    ULONG phase = 0;
-    int i, s, noise = 0;
+    ULONG phase = 0, step = 0;
+    int i, s, loud = 0, noise = 0, from = 0, to = 0;
     for (i = 0; i < n; i++) {
-        int f = f0 + (f1 - f0) * i / n + (wobble ? sine[(i >> 3) & 255] * wobble / 127 : 0);
-        phase += f * (0x1000000 / RATE);
-        if (i % 3 == 0) noise = (int)rnd(256) - 128;
-        s = (sine[(phase >> 16) & 255] * (100 - hiss) + noise * hiss) / 100;
-        b[i] = s * (n - i) / n;
+        if (!(i & 15)) {
+            int f = f0 + (f1 - f0) * i / n + (wobble ? sine[(i >> 4) & 255] * wobble / 127 : 0);
+            step = f * (0x1000000 / RATE);
+            loud = (n - i) * 256 / n;
+        }
+        if (hiss) {                             /* a new random level every 4 steps, with a line between */
+            if (!(i & 3)) { from = to; to = (int)rnd(256) - 128; }
+            noise = from + (((to - from) * (i & 3)) >> 2);
+        }
+        s = sine[(phase >> 16) & 255] * (100 - hiss) + noise * hiss;
+        s = (s / 100 * loud) >> 8;
+        if (i < 64) s = s * i >> 6;             /* begin and end at zero: no click */
+        if (n - i < 64) s = s * (n - i - 1) >> 6;
+        b[i] = s;
+        phase += step;
     }
 }
 static void sound_open(void)
 {
     static UBYTE all[] = { 15 };
-    int i;
+    int i, k;
+    BYTE *w;
     aport = CreateMsgPort();
     ctl = AllocVec(sizeof *ctl, MEMF_PUBLIC | MEMF_CLEAR);
-    wave = AllocVec(WAVE, MEMF_CHIP);
-    if (!aport || !ctl || !wave) return;
+    waves = AllocVec(256, MEMF_CHIP);
+    nothing = AllocVec(32, MEMF_CHIP | MEMF_CLEAR);
+    if (!aport || !ctl || !waves || !nothing) return;
     for (i = 0; i < 4; i++) if (!(io[i] = AllocVec(sizeof *ctl, MEMF_PUBLIC | MEMF_CLEAR))) return;
     for (i = 0; i < S_COUNT; i++) if (!(samples[i] = AllocVec(slen[i], MEMF_CHIP))) return;
-    for (i = 0; i < WAVE; i++) wave[i] = (sine[i * 8] * 3 + sine[(i * 16) & 255]) / 4;
+    for (w = waves, k = 0; k < NWAVES; k++)
+        for (i = 0; i < 256; i += 2 << k) *w++ = (sine[i] * 3 + sine[(i * 2) & 255]) / 4;
     slide(samples[S_SHOOT], slen[S_SHOOT], 1700, 300, 0, 4);
     slide(samples[S_HIT], slen[S_HIT], 700, 120, 0, 40);
     slide(samples[S_DIVE], slen[S_DIVE], 1500, 400, 90, 0);
@@ -164,12 +200,13 @@ static void sound_close(void)
 {
     int i;
     if (sound_ok) {
-        for (i = 0; i < 4; i++) quiet(i);
+        for (i = 0; i < 4; i++) hush(i);
+        for (i = 0; i < 4; i++) { WaitIO((struct IORequest *)io[i]); busy[i] = FALSE; }
         CloseDevice((struct IORequest *)ctl);
     }
     for (i = 0; i < S_COUNT; i++) FreeVec(samples[i]);
     for (i = 0; i < 4; i++) FreeVec(io[i]);
-    FreeVec(wave); FreeVec(ctl);
+    FreeVec(waves); FreeVec(nothing); FreeVec(ctl);
     if (aport) DeleteMsgPort(aport);
 }
 
@@ -198,6 +235,36 @@ static struct { UWORD x, y; UBYTE colour, speed; } stars[STARS];
 static void redraw(void) { buf[0].wipe = buf[1].wipe = 1; }
 static void newhud(void) { buf[0].hud = buf[1].hud = 1; }
 
+/* THEA1200 is an emulator with a very fast processor, but its blitter is slow, and so
+   is sleeping until the next picture: both make it fall behind, and then the sound
+   stutters.  So on a fast processor we draw and wait with the processor instead. */
+static BOOL quick, awake;                        /* draw, and wait, with the processor */
+#define VB (*(volatile ULONG *)&GfxBase->VBCounter)
+static void next_picture(ULONG last)
+{
+    while (VB == last) if (!awake) WaitTOF();
+}
+/* Like BltBitMap for our first three planes: 0xc0 = copy, 0xe0 = add, 0x00 = wipe. */
+static void blit(struct BitMap *from, int sx, int sy, struct BitMap *to, int x, int y, int w, int h,
+                 int how, int planes, APTR unused)
+{
+    int p, i, k;
+    if (!quick) { BltBitMap(from, sx, sy, to, x, y, w, h, how, planes, unused); return; }
+    WaitBlit();                                 /* Text() may still be busy */
+    for (p = 0; p < 3; p++) for (k = 0; k < h; k++) {
+        UBYTE *s = from->Planes[p] + (sy + k) * from->BytesPerRow, *d = to->Planes[p] + (y + k) * to->BytesPerRow;
+        if (!how && !((x | w) & 7)) { memset(d + (x >> 3), 0, w >> 3); continue; }
+        for (i = 0; i < w; i += 16) {           /* 16 dots at a time */
+            int a = sx + i, z = x + i;
+            ULONG mask = w - i >= 16 ? 0xffff0000UL : ~0UL << (32 - (w - i));
+            ULONG *o = (ULONG *)(d + (z >> 3)), v = 0;
+            if (how) v = ((*(ULONG *)(s + (a >> 3)) << (a & 7)) & mask) >> (z & 7);
+            if (how != 0xe0) *o = (*o & ~(mask >> (z & 7))) | v;
+            else if (v) *o |= v;
+        }
+    }
+}
+
 /* Add a picture to the screen; anything outside the playing area is cut off. */
 static void put(int pic, int sx, int x, int y, int w, int h)
 {
@@ -207,7 +274,7 @@ static void put(int pic, int sx, int x, int y, int w, int h)
     if (x + w > W) w = W - x;
     if (y + h > BOTTOM) h = BOTTOM - y;
     if (w <= 0 || h <= 0 || b->n >= 48) return;
-    BltBitMap(sheet, sx, sy, b->rp.BitMap, x, y, w, h, 0xe0, 7, NULL);
+    blit(sheet, sx, sy, b->rp.BitMap, x, y, w, h, 0xe0, 7, NULL);
     b->old[b->n].x = x; b->old[b->n].y = y; b->old[b->n].w = w; b->old[b->n].h = h;
     b->n++;
 }
@@ -217,7 +284,7 @@ static void cell(int r, int c)
 {
     int f, type = r < 3 ? r : 3;
     for (f = 0; f < 2; f++)
-        BltBitMap(sheet, 0, (P_ALIEN + type * 2 + (f ^ (c & 1))) * 16, strip[f],
+        blit(sheet, 0, (P_ALIEN + type * 2 + (f ^ (c & 1))) * 16, strip[f],
                   4 + c * CELLW, r * CELLH, 16, 12, al[r][c].state == FORM ? 0xc0 : 0x00, 7, NULL);
 }
 
@@ -256,7 +323,7 @@ static void draw_words(void)            /* only when something has changed */
         logo();
         text(-1, 88, CYAN, "IN LINE     DIVING");
         for (i = 0; i < 4; i++) {
-            BltBitMap(sheet, 0, i * 32, b->rp.BitMap, 72, 104 + i * 18, 16, 12, 0xc0, 7, NULL);
+            blit(sheet, 0, i * 32, b->rp.BitMap, 72, 104 + i * 18, 16, 12, 0xc0, 7, NULL);
             text(112, 106 + i * 18, WHITE, pts[i]);
         }
         text(-1, 188, YELLOW, "PRESS FIRE OR SPACE TO PLAY");
@@ -268,7 +335,7 @@ static void draw_words(void)            /* only when something has changed */
     SetAPen(&b->rp, 0);
     RectFill(&b->rp, 0, BOTTOM, W - 1, H - 1);
     for (i = 0; i < lives - 1 && i < 8; i++)
-        BltBitMap(sheet, 4, P_MINI * 16, b->rp.BitMap, 8 + i * 12, 245, 8, 7, 0xc0, 7, NULL);
+        blit(sheet, 4, P_MINI * 16, b->rp.BitMap, 8 + i * 12, 245, 8, 7, 0xc0, 7, NULL);
     if (demo) text(-1, 247, YELLOW, "DEMO - PRESS FIRE TO PLAY");
     if (paused) text(-1, 160, YELLOW, "PAUSED");
     if (state == OVER) {
@@ -301,15 +368,15 @@ static void draw(int speed)
     int r, c, i;
     b = &buf[hidden];
     if (b->wipe) {
-        BltBitMap(b->rp.BitMap, 0, 0, b->rp.BitMap, 0, 0, W, H, 0x00, 7, NULL);
+        blit(b->rp.BitMap, 0, 0, b->rp.BitMap, 0, 0, W, H, 0x00, 7, NULL);
         b->wipe = 0; b->hud = 1; b->n = 0;
     }
     for (i = 0; i < b->n; i++)                                  /* rub out */
-        BltBitMap(b->rp.BitMap, b->old[i].x, b->old[i].y, b->rp.BitMap, b->old[i].x, b->old[i].y,
+        blit(b->rp.BitMap, b->old[i].x, b->old[i].y, b->rp.BitMap, b->old[i].x, b->old[i].y,
                   b->old[i].w, b->old[i].h, 0x00, 7, NULL);
     b->n = 0;
     if (state != TITLE) {
-        BltBitMap(strip[flap], 0, 0, b->rp.BitMap, formx - 4, FORMY, STRIPW, STRIPH, 0xc0, 7, NULL);
+        blit(strip[flap], 0, 0, b->rp.BitMap, formx - 4, FORMY, STRIPW, STRIPH, 0xc0, 7, NULL);
         for (r = 0; r < ROWS; r++) for (c = 0; c < COLS; c++) {
             struct Alien *a = &al[r][c];
             int pic = (r < 3 ? r : 3) * 2 + flap;
@@ -330,9 +397,9 @@ static void draw(int speed)
     }
     draw_stars();
     WaitBlit();
-    while (!ChangeScreenBuffer(scr, sb[hidden])) WaitTOF();
+    while (!ChangeScreenBuffer(scr, sb[hidden])) next_picture(VB);
     hidden ^= 1;
-    while (!GetMsg(safeport)) WaitPort(safeport);               /* old screen now free */
+    while (!GetMsg(safeport)) if (!awake) WaitPort(safeport);               /* old screen now free */
 }
 
 /* ---- the game ------------------------------------------------------------------- */
@@ -693,10 +760,17 @@ static void close_screen(void)
     FreeVec(nopointer);
 }
 
+static void open_all_sound(void)                /* also finds out how fast the processor is */
+{
+    ULONG begin = VB;
+    sound_open();
+    quick = awake = sound_ok && VB - begin <= 6;        /* THEA1200 takes 1, a plain A1200 about 27 */
+}
+
 int main(void)
 {
     struct DateStamp now;
-    ULONG last, counted, ticks;
+    ULONG last, counted = 0, now2, ticks;
     int i, pictures_drawn = 0, speed = 50, firewas = 1, result = 20;
 
     if (GfxBase->LibNode.lib_Version < 39 || !open_screen()) {
@@ -706,7 +780,7 @@ int main(void)
         EasyRequest(NULL, &es, NULL);
         return result;
     }
-    sound_open();
+    open_all_sound();
     load_high();
     DateStamp(&now);
     seed ^= (now.ds_Minute << 12) + now.ds_Tick;
@@ -715,7 +789,8 @@ int main(void)
         stars[i].colour = 1 + rnd(3); stars[i].speed = 5 + rnd(3) * 4;
     }
     go_title();
-    last = counted = GfxBase->VBCounter;
+    last = VB;
+    BattClockBase = OpenResource((STRPTR)BATTCLOCKNAME);
 
     while (running) {
         struct IntuiMessage *msg;
@@ -740,17 +815,17 @@ int main(void)
         if (demo) robot(&left, &right, &fire);
 
         /* If drawing took longer than 1/50 s, do more than one step to keep the game's speed. */
-        while (GfxBase->VBCounter == last) WaitTOF();           /* never faster than 50 a second */
-        ticks = GfxBase->VBCounter - last;
+        next_picture(last);           /* never faster than 50 a second */
+        ticks = VB - last;
         last += ticks;
         if (ticks > 4) ticks = 4;
         if (!paused) while (ticks--) update(left, right, fire);
         if (need_save && (state == OVER || state == TITLE)) { save_high(); need_save = FALSE; }
         draw(speed);
         pictures_drawn++;
-        if (GfxBase->VBCounter - counted >= 50) {
-            speed = pictures_drawn * 50 / (GfxBase->VBCounter - counted);
-            counted = GfxBase->VBCounter; pictures_drawn = 0;
+        if (showspeed && BattClockBase && (now2 = ReadBattClock()) != counted) {   /* by the real clock */
+            if (now2 - counted < 4) speed = pictures_drawn / (now2 - counted);
+            counted = now2; pictures_drawn = 0;
         }
     }
     result = 0;
