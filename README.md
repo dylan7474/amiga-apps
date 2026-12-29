@@ -17,6 +17,9 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [terminal](terminal) | A modern terminal over SSH: UTF-8, colours, boxes. Runs Claude Code and opencode. There is a ready-made download |
 | [dial](dial) | A small terminal: calls bulletin boards through a Wi-Fi modem on the serial port |
 | [portcheck](portcheck) | Shows whether the emulator and the Linux under it can see a USB serial device. Can also switch the modem port on until power-off, if you say yes |
+| [soundcheck](soundcheck) | Finds out what makes a sound buzz, with Galaxian's own sound and drawing. Writes what it measured to a file |
+| [speedcheck](speedcheck) | Which kind of screen runs at full speed on THEA1200? Compares the Amiga's clocks with the battery clock |
+| [formdemo](formdemo) | A parts list: the example to copy for a program with a form, a list, menus and file windows |
 | [hello](hello) | The smallest useful program: one window with a button. Copy it to start a new app |
 
 **To start:** set up the compiler (see [Building](#building)), then run `make -C hello` and copy `hello` and its icon `hello.info` to the Amiga.
