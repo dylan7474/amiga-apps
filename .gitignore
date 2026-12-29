@@ -29,3 +29,5 @@ __pycache__/
 /terminal/termssh/Debug/
 /shedtemp/ShedTemp
 /shedtemp/ShedTemp.settings
+/newsscroller/NewsScroller
+/newsscroller/build/

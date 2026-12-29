@@ -8,6 +8,7 @@ They are made for Workbench 3.1 on THEA1200, and tested in Amiberry with its own
 | [galaxian](galaxian) | Full-screen arcade game, 50 pictures a second. Joystick or keys |
 | [radar1090](radar1090) | Live aircraft on a glowing radar, from a dump1090 receiver on your network. Beeps, inbound alerts, names |
 | [shedtemp](shedtemp) | One or two temperatures in very big digits, live from Home Assistant through an MQTT broker |
+| [newsscroller](newsscroller) | Rows of BBC headlines, each with its own speed and colour. Gets them by itself over https |
 | [testdrive](testdrive) | Shows what the machine can do: menus, sound, speech, moving graphics |
 | [browser](browser) | AWeb 3.5.09 in one drawer, set up for the A1200, with a start page of sites that still work |
 | [internet](internet) | A real IP stack for THEA1200: the AmiTCP drawer, icons to go online, connect a network drive and do both at every start, SSH, and small Fetch and Telnet programs |
@@ -42,6 +43,17 @@ drawing, sound and controls for the Amiga's own chips.
 - **P** pause, **Esc** back to the title and then out, **F** show pictures a second
 
 The high score is kept in `Galaxian.high` next to the program.
+
+## NewsScroller
+
+From the idea of our SDL2 program [dylan7474/newsScroller](https://github.com/dylan7474/newsScroller), with new code. Each row is one
+bitplane that the copper slides, so moving the text costs almost nothing. It gets the BBC's headlines every 15 minutes over https, with
+[BearSSL](https://bearssl.org) built in: no AmiSSL and no other computer needed, only the network (see [Internet](#internet)) and the right date.
+
+- **Space** pause, **1 2 3** size of the letters, **+ -** speed, **Esc** stop
+- A red OFFLINE line comes by when the BBC can not be reached; the old headlines stay
+
+On THEA1200 a visit to the BBC takes about 5 seconds, in the background. The tests are described in [its own README](newsscroller/README.md).
 
 ## TestDrive
 
@@ -149,4 +161,4 @@ installed in `$AMIGA_DEV/venv`.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The programs that the `make-drawer.sh` scripts fetch from Aminet have their own licences.
+MIT, see [LICENSE](LICENSE). BearSSL in `newsscroller/bearssl` is by Thomas Pornin, also MIT: see its `LICENSE.txt`. The programs that the `make-drawer.sh` scripts fetch from Aminet have their own licences.
